@@ -1,0 +1,231 @@
+import { Injectable } from '@nestjs/common';
+import { auth_token_type, Prisma } from '../../generated/prisma/client';
+import { PrismaService } from '../prisma/prisma.service';
+
+export type UserWithPlayer = Prisma.usersGetPayload<{
+  include: { player: true };
+}>;
+
+@Injectable()
+export class AuthRepository {
+  constructor(private readonly prisma: PrismaService) {}
+
+  findUserByEmail(
+    email: string,
+    tx: Prisma.TransactionClient = this.prisma,
+  ): Promise<UserWithPlayer | null> {
+    return tx.users.findUnique({
+      where: { email },
+      include: { player: true },
+    });
+  }
+
+  findActiveUserById(
+    userId: string,
+    tx: Prisma.TransactionClient = this.prisma,
+  ): Promise<UserWithPlayer | null> {
+    return tx.users.findFirst({
+      where: { user_id: userId, deleted_at: null },
+      include: { player: true },
+    });
+  }
+
+  async createUserWithPlayerAndVerificationToken(
+    data: {
+      firstName: string;
+      lastName: string;
+      email: string;
+      passwordHash: string;
+      dateOfBirth: Date;
+      verificationTokenHash: string;
+      verificationExpiresAt: Date;
+    },
+    tx: Prisma.TransactionClient = this.prisma,
+  ): Promise<UserWithPlayer> {
+    const user = await tx.users.create({
+      data: {
+        first_name: data.firstName,
+        last_name: data.lastName,
+        email: data.email,
+        password_hash: data.passwordHash,
+        date_of_birth: data.dateOfBirth,
+        player: {
+          create: {},
+        },
+        auth_token: {
+          create: {
+            type: auth_token_type.EMAIL_VERIFICATION,
+            token_hash: data.verificationTokenHash,
+            expires_at: data.verificationExpiresAt,
+          },
+        },
+      },
+      include: { player: true },
+    });
+
+    return user;
+  }
+
+  findValidAuthToken(
+    tokenHash: string,
+    type: auth_token_type,
+    tx: Prisma.TransactionClient = this.prisma,
+  ) {
+    return tx.auth_token.findFirst({
+      where: {
+        token_hash: tokenHash,
+        type,
+        used_at: null,
+        expires_at: { gt: new Date() },
+      },
+    });
+  }
+
+  async markEmailVerifiedAndTokenUsed(
+    userId: string,
+    tokenId: string,
+    tx: Prisma.TransactionClient = this.prisma,
+  ): Promise<void> {
+    const now = new Date();
+    await tx.users.update({
+      where: { user_id: userId },
+      data: { email_verified_at: now },
+    });
+    await tx.auth_token.update({
+      where: { token_id: tokenId },
+      data: { used_at: now },
+    });
+  }
+
+  async replaceUnusedAuthToken(
+    userId: string,
+    type: auth_token_type,
+    tokenHash: string,
+    expiresAt: Date,
+    tx: Prisma.TransactionClient = this.prisma,
+  ): Promise<void> {
+    const now = new Date();
+    await tx.auth_token.updateMany({
+      where: {
+        user_id: userId,
+        type,
+        used_at: null,
+      },
+      data: { used_at: now },
+    });
+    await tx.auth_token.create({
+      data: {
+        user_id: userId,
+        type,
+        token_hash: tokenHash,
+        expires_at: expiresAt,
+      },
+    });
+  }
+
+  createRefreshToken(
+    userId: string,
+    tokenHash: string,
+    expiresAt: Date,
+    tx: Prisma.TransactionClient = this.prisma,
+  ) {
+    return tx.refresh_token.create({
+      data: {
+        user_id: userId,
+        token_hash: tokenHash,
+        expires_at: expiresAt,
+      },
+    });
+  }
+
+  findValidRefreshToken(
+    tokenHash: string,
+    tx: Prisma.TransactionClient = this.prisma,
+  ) {
+    return tx.refresh_token.findFirst({
+      where: {
+        token_hash: tokenHash,
+        expires_at: { gt: new Date() },
+      },
+    });
+  }
+
+  async rotateRefreshToken(
+    oldTokenId: string,
+    userId: string,
+    newTokenHash: string,
+    newExpiresAt: Date,
+    tx: Prisma.TransactionClient = this.prisma,
+  ): Promise<void> {
+    await tx.refresh_token.delete({
+      where: { token_id: oldTokenId },
+    });
+    await tx.refresh_token.create({
+      data: {
+        user_id: userId,
+        token_hash: newTokenHash,
+        expires_at: newExpiresAt,
+      },
+    });
+  }
+
+  async deleteRefreshTokenByHash(
+    tokenHash: string,
+    tx: Prisma.TransactionClient = this.prisma,
+  ): Promise<void> {
+    await tx.refresh_token.deleteMany({
+      where: { token_hash: tokenHash },
+    });
+  }
+
+  async deleteAllRefreshTokensForUser(
+    userId: string,
+    exceptTokenHash?: string,
+    tx: Prisma.TransactionClient = this.prisma,
+  ): Promise<void> {
+    await tx.refresh_token.deleteMany({
+      where: {
+        user_id: userId,
+        ...(exceptTokenHash ? { token_hash: { not: exceptTokenHash } } : {}),
+      },
+    });
+  }
+
+  async resetPasswordAndClearSessions(
+    userId: string,
+    tokenId: string,
+    newPasswordHash: string,
+    tx: Prisma.TransactionClient = this.prisma,
+  ): Promise<void> {
+    const now = new Date();
+    await tx.users.update({
+      where: { user_id: userId },
+      data: { password_hash: newPasswordHash },
+    });
+    await tx.auth_token.update({
+      where: { token_id: tokenId },
+      data: { used_at: now },
+    });
+    await tx.refresh_token.deleteMany({
+      where: { user_id: userId },
+    });
+  }
+
+  async updatePasswordAndClearOtherSessions(
+    userId: string,
+    newPasswordHash: string,
+    keepTokenHash?: string,
+    tx: Prisma.TransactionClient = this.prisma,
+  ): Promise<void> {
+    await tx.users.update({
+      where: { user_id: userId },
+      data: { password_hash: newPasswordHash },
+    });
+    await tx.refresh_token.deleteMany({
+      where: {
+        user_id: userId,
+        ...(keepTokenHash ? { token_hash: { not: keepTokenHash } } : {}),
+      },
+    });
+  }
+}

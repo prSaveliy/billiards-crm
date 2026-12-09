@@ -1,0 +1,99 @@
+import {
+  CanActivate,
+  ExecutionContext,
+  Injectable,
+  UnauthorizedException,
+} from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
+import { Reflector } from '@nestjs/core';
+import { JwtService } from '@nestjs/jwt';
+import type { Request } from 'express';
+import { PrismaService } from '../../prisma/prisma.service';
+import { IS_PUBLIC_KEY } from '../decorators/public.decorator';
+import type { AuthenticatedUser } from '../types/authenticated-user.type';
+
+interface AccessTokenPayload {
+  sub: string;
+  email: string;
+  role: string;
+  type: string;
+}
+
+type RequestWithUser = Request & { user?: AuthenticatedUser };
+
+@Injectable()
+export class JwtAuthGuard implements CanActivate {
+  private readonly accessSecret: string;
+
+  constructor(
+    private readonly reflector: Reflector,
+    private readonly jwtService: JwtService,
+    private readonly configService: ConfigService,
+    private readonly prisma: PrismaService,
+  ) {
+    this.accessSecret =
+      this.configService.getOrThrow<string>('JWT_ACCESS_SECRET');
+  }
+
+  async canActivate(context: ExecutionContext): Promise<boolean> {
+    const isPublic = this.reflector.getAllAndOverride<boolean>(IS_PUBLIC_KEY, [
+      context.getHandler(),
+      context.getClass(),
+    ]);
+    if (isPublic) {
+      return true;
+    }
+
+    const request = context.switchToHttp().getRequest<RequestWithUser>();
+    const authHeader = request.headers.authorization;
+    if (!authHeader || !authHeader.startsWith('Bearer ')) {
+      throw new UnauthorizedException('Missing or invalid authorization token');
+    }
+
+    const token = authHeader.slice(7).trim();
+    if (!token) {
+      throw new UnauthorizedException('Missing or invalid authorization token');
+    }
+
+    let payload: AccessTokenPayload;
+    try {
+      payload = await this.jwtService.verifyAsync<AccessTokenPayload>(token, {
+        secret: this.accessSecret,
+      });
+    } catch {
+      throw new UnauthorizedException('Invalid or expired access token');
+    }
+
+    if (payload.type !== 'access' || !payload.sub) {
+      throw new UnauthorizedException('Invalid token type');
+    }
+
+    const user = await this.prisma.users.findFirst({
+      where: {
+        user_id: payload.sub,
+        deleted_at: null,
+      },
+      select: {
+        user_id: true,
+        email: true,
+        role: true,
+        player: {
+          select: { player_id: true },
+        },
+      },
+    });
+
+    if (!user) {
+      throw new UnauthorizedException('Account is inactive or does not exist');
+    }
+
+    request.user = {
+      userId: user.user_id,
+      email: user.email,
+      role: user.role,
+      playerId: user.player?.player_id ?? null,
+    };
+
+    return true;
+  }
+}
