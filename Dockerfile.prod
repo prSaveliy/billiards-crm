@@ -1,0 +1,52 @@
+# syntax=docker/dockerfile:1
+FROM node:22-slim AS base
+
+RUN apt-get update -y && \
+    apt-get install -y --no-install-recommends ca-certificates && \
+    rm -rf /var/lib/apt/lists/*
+
+RUN corepack enable && corepack prepare pnpm@12.3.4 --activate
+WORKDIR /app
+
+# 1. Install all dependencies (cached layer)
+FROM base AS install
+COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
+RUN --mount=type=cache,id=pnpm,target=/root/.local/share/pnpm/store \
+    pnpm install --frozen-lockfile
+
+# 2. Generate Prisma client and compile TypeScript
+FROM base AS build
+COPY --from=install /app/node_modules ./node_modules
+COPY . .
+RUN pnpm prisma generate && pnpm run build
+
+# 3. One-shot migration target (used by compose `migrate` service)
+FROM build AS migrate
+CMD ["pnpm", "prisma", "migrate", "deploy"]
+
+# 4. Prune devDependencies for minimal runtime node_modules
+FROM build AS prod-deps
+RUN --mount=type=cache,id=pnpm,target=/root/.local/share/pnpm/store \
+    pnpm prune --prod
+
+# 5. Minimal non-root runtime image (no corepack, no pnpm, no prisma CLI)
+FROM node:22-slim AS release
+
+RUN apt-get update -y && \
+    apt-get install -y --no-install-recommends ca-certificates && \
+    rm -rf /var/lib/apt/lists/*
+
+ENV NODE_ENV=production
+ENV PORT=3000
+
+WORKDIR /app
+USER node
+
+COPY --chown=node:node --from=prod-deps /app/node_modules ./node_modules
+COPY --chown=node:node --from=build /app/dist ./dist
+COPY --chown=node:node --from=build /app/generated ./generated
+COPY --chown=node:node --from=build /app/package.json ./package.json
+
+EXPOSE 3000
+
+CMD ["node", "dist/main.js"]

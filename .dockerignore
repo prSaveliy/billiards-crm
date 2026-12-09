@@ -1,0 +1,16 @@
+node_modules/
+dist/
+generated/
+coverage/
+.agents/
+.dockerignore
+Dockerfile*
+docker-compose*.yml
+.env*
+.git/
+.gitignore
+*.md
+*.log
+.DS_Store
+.vscode/
+.idea/
