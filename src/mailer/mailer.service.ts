@@ -84,6 +84,6 @@ export class MailerService implements OnModuleDestroy {
       subject,
       text,
     });
-    this.logger.log({ to, subject }, 'Email dispatched');
+    this.logger.log({ msg: 'Email dispatched', to, subject });
   }
 }

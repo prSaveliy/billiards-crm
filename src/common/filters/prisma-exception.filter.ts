@@ -58,8 +58,12 @@ export class PrismaExceptionFilter implements ExceptionFilter {
       }
       default: {
         this.logger.error(
-          { code: exception.code, meta: exception.meta },
-          'Unhandled Prisma error',
+          {
+            msg: 'Unhandled Prisma error',
+            code: exception.code,
+            meta: exception.meta,
+          },
+          exception.stack,
         );
       }
     }
