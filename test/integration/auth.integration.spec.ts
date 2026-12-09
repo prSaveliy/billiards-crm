@@ -1,0 +1,410 @@
+import type { Server } from 'node:http';
+import request from 'supertest';
+import {
+  createTestApp,
+  InMemoryMailerSpy,
+  TestAppContext,
+} from '../helpers/test-app';
+import { truncateAllTables } from '../helpers/truncate';
+
+function extractCookie(setCookieHeader: string | string[] | undefined): string {
+  const cookies = Array.isArray(setCookieHeader)
+    ? setCookieHeader
+    : setCookieHeader
+      ? [setCookieHeader]
+      : [];
+  const match = cookies.find(c => c.startsWith('refresh_token='));
+  if (!match) {
+    throw new Error('refresh_token cookie not found in response');
+  }
+  return match.split(';')[0];
+}
+
+describe('Auth, RBAC & Health Integration Tests (testdb)', () => {
+  let ctx: TestAppContext;
+  let httpServer: Server;
+  let mailer: InMemoryMailerSpy;
+
+  beforeAll(async () => {
+    ctx = await createTestApp();
+    httpServer = ctx.app.getHttpServer() as Server;
+    mailer = ctx.mailer;
+  });
+
+  beforeEach(async () => {
+    await truncateAllTables(ctx.prisma);
+    mailer.clear();
+  });
+
+  afterAll(async () => {
+    await ctx.app.close();
+  });
+
+  const registerAndVerify = async (
+    email = 'player1@club.local',
+    password = 'StrongPass123!',
+  ) => {
+    const regRes = await request(httpServer)
+      .post('/api/auth/register')
+      .send({
+        firstName: 'Oleksandr',
+        lastName: 'Palamar',
+        email,
+        password,
+        dateOfBirth: '1990-05-15',
+      })
+      .expect(201);
+
+    const verificationEmail = mailer.sent.find(
+      m => m.type === 'verification' && m.to === email.toLowerCase(),
+    );
+    expect(verificationEmail?.token).toHaveLength(64);
+
+    await request(httpServer)
+      .post('/api/auth/verify-email')
+      .send({ token: verificationEmail!.token })
+      .expect(200);
+
+    return regRes.body as {
+      user: { userId: string; email: string; player: { playerId: string } };
+    };
+  };
+
+  describe('Health probes', () => {
+    it('GET /health returns 200 without auth', async () => {
+      const res = await request(httpServer).get('/health').expect(200);
+      expect(res.body).toEqual({ status: 'ok' });
+    });
+
+    it('GET /ready returns 200 when PostgreSQL testdb is reachable', async () => {
+      const res = await request(httpServer).get('/ready').expect(200);
+      expect(res.body).toEqual({ status: 'ok', database: 'up' });
+    });
+  });
+
+  describe('Registration & Email Verification', () => {
+    it('creates users, player, and auth_token in one transaction and does not leak password_hash', async () => {
+      const res = await request(httpServer)
+        .post('/api/auth/register')
+        .send({
+          firstName: 'Diana',
+          lastName: 'Mironova',
+          email: 'Mironova@Club.Local',
+          password: 'StrongPass123!',
+          dateOfBirth: '1996-05-09',
+        })
+        .expect(201);
+
+      const body = res.body as {
+        user: Record<string, unknown> & {
+          userId: string;
+          email: string;
+          player: { playerId: string };
+        };
+      };
+
+      expect(body.user.email).toBe('mironova@club.local');
+      expect(body.user).not.toHaveProperty('password_hash');
+      expect(body.user.player.playerId).toBeDefined();
+
+      const dbUsers = await ctx.prisma.users.count();
+      const dbPlayers = await ctx.prisma.player.count();
+      const dbTokens = await ctx.prisma.auth_token.count();
+      expect(dbUsers).toBe(1);
+      expect(dbPlayers).toBe(1);
+      expect(dbTokens).toBe(1);
+
+      expect(mailer.sent).toHaveLength(1);
+      expect(mailer.sent[0].type).toBe('verification');
+    });
+
+    it('rejects duplicate email with 409 Conflict', async () => {
+      await registerAndVerify('dup@club.local');
+
+      await request(httpServer)
+        .post('/api/auth/register')
+        .send({
+          firstName: 'Other',
+          lastName: 'Player',
+          email: 'dup@club.local',
+          password: 'StrongPass123!',
+          dateOfBirth: '1992-01-01',
+        })
+        .expect(409);
+    });
+
+    it('blocks login with 403 until email is verified, and rejects verification token replay', async () => {
+      await request(httpServer)
+        .post('/api/auth/register')
+        .send({
+          firstName: 'Unverified',
+          lastName: 'User',
+          email: 'unverified@club.local',
+          password: 'StrongPass123!',
+          dateOfBirth: '1995-03-10',
+        })
+        .expect(201);
+
+      await request(httpServer)
+        .post('/api/auth/login')
+        .send({ email: 'unverified@club.local', password: 'StrongPass123!' })
+        .expect(403);
+
+      const token = mailer.sent[0].token!;
+      await request(httpServer)
+        .post('/api/auth/verify-email')
+        .send({ token })
+        .expect(200);
+
+      // Replay must fail
+      await request(httpServer)
+        .post('/api/auth/verify-email')
+        .send({ token })
+        .expect(400);
+
+      // Now login succeeds
+      await request(httpServer)
+        .post('/api/auth/login')
+        .send({ email: 'unverified@club.local', password: 'StrongPass123!' })
+        .expect(200);
+    });
+
+    it('resend-verification replaces unused token and prevents email enumeration', async () => {
+      await request(httpServer)
+        .post('/api/auth/register')
+        .send({
+          firstName: 'Resend',
+          lastName: 'User',
+          email: 'resend@club.local',
+          password: 'StrongPass123!',
+          dateOfBirth: '1995-03-10',
+        })
+        .expect(201);
+
+      const firstToken = mailer.sent[0].token!;
+
+      await request(httpServer)
+        .post('/api/auth/resend-verification')
+        .send({ email: 'resend@club.local' })
+        .expect(200);
+
+      const secondToken = mailer.sent[1].token!;
+      expect(secondToken).not.toBe(firstToken);
+
+      // Old token invalidated
+      await request(httpServer)
+        .post('/api/auth/verify-email')
+        .send({ token: firstToken })
+        .expect(400);
+
+      // New token works
+      await request(httpServer)
+        .post('/api/auth/verify-email')
+        .send({ token: secondToken })
+        .expect(200);
+
+      // Unknown email still returns 200
+      await request(httpServer)
+        .post('/api/auth/resend-verification')
+        .send({ email: 'nonexistent@club.local' })
+        .expect(200);
+    });
+  });
+
+  describe('Stateful JWT Login, Refresh Rotation & Logout', () => {
+    it('sets HttpOnly refresh cookie, rotates on /refresh, and deletes DB session on /logout', async () => {
+      await registerAndVerify('session@club.local');
+
+      const loginRes = await request(httpServer)
+        .post('/api/auth/login')
+        .send({ email: 'session@club.local', password: 'StrongPass123!' })
+        .expect(200);
+
+      const setCookie = loginRes.headers['set-cookie'];
+      const rawHeader = Array.isArray(setCookie)
+        ? setCookie.join('; ')
+        : String(setCookie);
+      expect(rawHeader).toContain('HttpOnly');
+      expect(rawHeader).toContain('SameSite=Strict');
+      expect(rawHeader).toContain('Path=/api/auth');
+
+      const cookie1 = extractCookie(setCookie);
+      expect(await ctx.prisma.refresh_token.count()).toBe(1);
+
+      // Rotate via /refresh
+      const refreshRes = await request(httpServer)
+        .post('/api/auth/refresh')
+        .set('Cookie', cookie1)
+        .expect(200);
+
+      const refreshBody = refreshRes.body as { accessToken: string };
+      expect(refreshBody.accessToken).toBeDefined();
+      const cookie2 = extractCookie(refreshRes.headers['set-cookie']);
+      expect(cookie2).not.toBe(cookie1);
+      expect(await ctx.prisma.refresh_token.count()).toBe(1);
+
+      // Old rotated cookie is rejected
+      await request(httpServer)
+        .post('/api/auth/refresh')
+        .set('Cookie', cookie1)
+        .expect(401);
+
+      // Logout deletes DB row
+      await request(httpServer)
+        .post('/api/auth/logout')
+        .set('Cookie', cookie2)
+        .expect(200);
+
+      expect(await ctx.prisma.refresh_token.count()).toBe(0);
+
+      // Refresh after logout fails
+      await request(httpServer)
+        .post('/api/auth/refresh')
+        .set('Cookie', cookie2)
+        .expect(401);
+    });
+
+    it('logout-all requires auth and revokes all sessions for the user', async () => {
+      await registerAndVerify('multi@club.local');
+
+      await request(httpServer).post('/api/auth/logout-all').expect(401);
+
+      const login1 = await request(httpServer)
+        .post('/api/auth/login')
+        .send({ email: 'multi@club.local', password: 'StrongPass123!' })
+        .expect(200);
+      await request(httpServer)
+        .post('/api/auth/login')
+        .send({ email: 'multi@club.local', password: 'StrongPass123!' })
+        .expect(200);
+
+      expect(await ctx.prisma.refresh_token.count()).toBe(2);
+
+      const accessToken = (login1.body as { accessToken: string }).accessToken;
+      await request(httpServer)
+        .post('/api/auth/logout-all')
+        .set('Authorization', `Bearer ${accessToken}`)
+        .expect(200);
+
+      expect(await ctx.prisma.refresh_token.count()).toBe(0);
+    });
+  });
+
+  describe('Password Reset, Change Password & Soft-Delete Guard', () => {
+    it('resets password via token and revokes all refresh tokens', async () => {
+      await registerAndVerify('reset@club.local');
+
+      const loginRes = await request(httpServer)
+        .post('/api/auth/login')
+        .send({ email: 'reset@club.local', password: 'StrongPass123!' })
+        .expect(200);
+      const oldCookie = extractCookie(loginRes.headers['set-cookie']);
+
+      await request(httpServer)
+        .post('/api/auth/forgot-password')
+        .send({ email: 'reset@club.local' })
+        .expect(200);
+
+      const resetEmail = mailer.sent.find(m => m.type === 'password-reset');
+      expect(resetEmail?.token).toHaveLength(64);
+
+      await request(httpServer)
+        .post('/api/auth/reset-password')
+        .send({ token: resetEmail!.token, newPassword: 'BrandNewPassword1!' })
+        .expect(200);
+
+      // All sessions revoked
+      expect(await ctx.prisma.refresh_token.count()).toBe(0);
+      await request(httpServer)
+        .post('/api/auth/refresh')
+        .set('Cookie', oldCookie)
+        .expect(401);
+
+      // Old password fails, new password works
+      await request(httpServer)
+        .post('/api/auth/login')
+        .send({ email: 'reset@club.local', password: 'StrongPass123!' })
+        .expect(401);
+      await request(httpServer)
+        .post('/api/auth/login')
+        .send({ email: 'reset@club.local', password: 'BrandNewPassword1!' })
+        .expect(200);
+    });
+
+    it('change-password verifies current password and revokes other sessions while keeping current cookie', async () => {
+      await registerAndVerify('change@club.local');
+
+      const session1 = await request(httpServer)
+        .post('/api/auth/login')
+        .send({ email: 'change@club.local', password: 'StrongPass123!' })
+        .expect(200);
+      const session2 = await request(httpServer)
+        .post('/api/auth/login')
+        .send({ email: 'change@club.local', password: 'StrongPass123!' })
+        .expect(200);
+
+      const accessToken1 = (session1.body as { accessToken: string })
+        .accessToken;
+      const cookie1 = extractCookie(session1.headers['set-cookie']);
+      const cookie2 = extractCookie(session2.headers['set-cookie']);
+
+      // Wrong current password -> 401
+      await request(httpServer)
+        .post('/api/auth/change-password')
+        .set('Authorization', `Bearer ${accessToken1}`)
+        .set('Cookie', cookie1)
+        .send({
+          currentPassword: 'WrongPassword123!',
+          newPassword: 'UpdatedPassword1!',
+        })
+        .expect(401);
+
+      // Correct current password -> 200
+      await request(httpServer)
+        .post('/api/auth/change-password')
+        .set('Authorization', `Bearer ${accessToken1}`)
+        .set('Cookie', cookie1)
+        .send({
+          currentPassword: 'StrongPass123!',
+          newPassword: 'UpdatedPassword1!',
+        })
+        .expect(200);
+
+      // Session 2 revoked, session 1 still valid
+      await request(httpServer)
+        .post('/api/auth/refresh')
+        .set('Cookie', cookie2)
+        .expect(401);
+      await request(httpServer)
+        .post('/api/auth/refresh')
+        .set('Cookie', cookie1)
+        .expect(200);
+    });
+
+    it('immediately rejects soft-deleted users on authenticated routes and login', async () => {
+      const { user } = await registerAndVerify('deleted@club.local');
+
+      const loginRes = await request(httpServer)
+        .post('/api/auth/login')
+        .send({ email: 'deleted@club.local', password: 'StrongPass123!' })
+        .expect(200);
+      const accessToken = (loginRes.body as { accessToken: string })
+        .accessToken;
+
+      await ctx.prisma.users.update({
+        where: { user_id: user.userId },
+        data: { deleted_at: new Date() },
+      });
+
+      await request(httpServer)
+        .post('/api/auth/logout-all')
+        .set('Authorization', `Bearer ${accessToken}`)
+        .expect(401);
+
+      await request(httpServer)
+        .post('/api/auth/login')
+        .send({ email: 'deleted@club.local', password: 'StrongPass123!' })
+        .expect(401);
+    });
+  });
+});
