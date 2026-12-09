@@ -1,11 +1,13 @@
 import { Module } from '@nestjs/common';
-import { ConfigModule, ConfigService } from '@nestjs/config';
+import { ConfigModule } from '@nestjs/config';
+import type { ConfigType } from '@nestjs/config';
 import { APP_GUARD } from '@nestjs/core';
 import { ThrottlerGuard, ThrottlerModule } from '@nestjs/throttler';
 import { LoggerModule } from 'nestjs-pino';
 import { AuthModule } from './auth/auth.module';
 import { JwtAuthGuard } from './common/guards/jwt-auth.guard';
 import { RolesGuard } from './common/guards/roles.guard';
+import { appConfig, configLoaders } from './config';
 import { validateEnv } from './config/env.validation';
 import { HealthModule } from './health/health.module';
 import { MailerModule } from './mailer/mailer.module';
@@ -16,13 +18,13 @@ import { PrismaModule } from './prisma/prisma.module';
     ConfigModule.forRoot({
       isGlobal: true,
       validate: validateEnv,
+      load: configLoaders,
     }),
     LoggerModule.forRootAsync({
-      inject: [ConfigService],
-      useFactory: (configService: ConfigService) => {
-        const nodeEnv = configService.get<string>('NODE_ENV', 'development');
-        const isDev = nodeEnv === 'development';
-        const isTest = nodeEnv === 'test';
+      inject: [appConfig.KEY],
+      useFactory: (app: ConfigType<typeof appConfig>) => {
+        const isDev = app.nodeEnv === 'development';
+        const isTest = app.nodeEnv === 'test';
 
         return {
           pinoHttp: {

@@ -4,10 +4,11 @@ import {
   ForbiddenException,
   UnauthorizedException,
 } from '@nestjs/common';
-import { ConfigService } from '@nestjs/config';
+import type { ConfigType } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
 import * as bcrypt from 'bcrypt';
 import { sports_title, user_role } from '../../generated/prisma/client';
+import type { authConfig } from '../config';
 import { MailerService } from '../mailer/mailer.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { AuthRepository, UserWithPlayer } from './auth.repository';
@@ -91,24 +92,20 @@ describe('AuthService', () => {
       verifyAsync: jest.fn(),
     } as unknown as jest.Mocked<JwtService>;
 
-    const configValues: Record<string, unknown> = {
-      JWT_ACCESS_SECRET: 'test-access-secret-key-at-least-32-characters',
-      JWT_REFRESH_SECRET: 'test-refresh-secret-key-at-least-32-characters',
-      JWT_ACCESS_TTL: '15m',
-      JWT_REFRESH_TTL: '7d',
-      BCRYPT_ROUNDS: 4,
-      COOKIE_SECURE: false,
+    const authCfg: ConfigType<typeof authConfig> = {
+      accessSecret: 'test-access-secret-key-at-least-32-characters',
+      refreshSecret: 'test-refresh-secret-key-at-least-32-characters',
+      accessTtl: '15m',
+      refreshTtl: '7d',
+      bcryptRounds: 4,
+      cookieSecure: false,
     };
-    const configService = {
-      getOrThrow: jest.fn((key: string) => configValues[key]),
-      get: jest.fn((key: string, def: unknown) => configValues[key] ?? def),
-    } as unknown as ConfigService;
 
     service = new AuthService(
       prisma as unknown as PrismaService,
       repo,
       jwtService,
-      configService,
+      authCfg,
       mailer,
     );
   });

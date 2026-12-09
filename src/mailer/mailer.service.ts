@@ -1,32 +1,36 @@
-import { Injectable, Logger } from '@nestjs/common';
-import { ConfigService } from '@nestjs/config';
+import { Inject, Injectable, Logger, OnModuleDestroy } from '@nestjs/common';
+import type { ConfigType } from '@nestjs/config';
 import nodemailer, { Transporter } from 'nodemailer';
+import { appConfig, mailerConfig } from '../config';
 
 @Injectable()
-export class MailerService {
+export class MailerService implements OnModuleDestroy {
   private readonly logger = new Logger(MailerService.name);
   private readonly transporter: Transporter;
   private readonly from: string;
   private readonly appUrl: string;
 
-  constructor(configService: ConfigService) {
-    const host = configService.get<string>('SMTP_HOST', 'localhost');
-    const port = configService.get<number>('SMTP_PORT', 1025);
-    const user = configService.get<string>('SMTP_USER', '');
-    const pass = configService.get<string>('SMTP_PASS', '');
-
-    this.from = configService.get<string>(
-      'SMTP_FROM',
-      'noreply@billiard-crm.local',
-    );
-    this.appUrl = configService.get<string>('APP_URL', 'http://localhost:3000');
+  constructor(
+    @Inject(mailerConfig.KEY)
+    smtp: ConfigType<typeof mailerConfig>,
+    @Inject(appConfig.KEY)
+    app: ConfigType<typeof appConfig>,
+  ) {
+    this.from = smtp.from;
+    this.appUrl = app.appUrl;
 
     this.transporter = nodemailer.createTransport({
-      host,
-      port,
-      secure: port === 465,
-      ...(user && pass ? { auth: { user, pass } } : {}),
+      host: smtp.host,
+      port: smtp.port,
+      secure: smtp.port === 465,
+      ...(smtp.user && smtp.pass
+        ? { auth: { user: smtp.user, pass: smtp.pass } }
+        : {}),
     });
+  }
+
+  onModuleDestroy(): void {
+    this.transporter.close();
   }
 
   async sendVerificationEmail(to: string, token: string): Promise<void> {

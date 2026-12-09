@@ -2,14 +2,16 @@ import {
   BadRequestException,
   ConflictException,
   ForbiddenException,
+  Inject,
   Injectable,
   UnauthorizedException,
 } from '@nestjs/common';
-import { ConfigService } from '@nestjs/config';
+import type { ConfigType } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
 import * as bcrypt from 'bcrypt';
 import * as crypto from 'node:crypto';
 import { auth_token_type } from '../../generated/prisma/client';
+import { authConfig } from '../config';
 import { MailerService } from '../mailer/mailer.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { AuthRepository, UserWithPlayer } from './auth.repository';
@@ -67,21 +69,16 @@ export class AuthService {
     private readonly prisma: PrismaService,
     private readonly authRepository: AuthRepository,
     private readonly jwtService: JwtService,
-    private readonly configService: ConfigService,
+    @Inject(authConfig.KEY)
+    auth: ConfigType<typeof authConfig>,
     private readonly mailerService: MailerService,
   ) {
-    this.accessSecret =
-      this.configService.getOrThrow<string>('JWT_ACCESS_SECRET');
-    this.refreshSecret =
-      this.configService.getOrThrow<string>('JWT_REFRESH_SECRET');
-    this.accessTtlMs = parseTtlToMs(
-      this.configService.get<string>('JWT_ACCESS_TTL', '15m'),
-    );
-    this.refreshTtlMs = parseTtlToMs(
-      this.configService.get<string>('JWT_REFRESH_TTL', '7d'),
-    );
-    this.bcryptRounds = this.configService.get<number>('BCRYPT_ROUNDS', 12);
-    this.cookieSecure = this.configService.get<boolean>('COOKIE_SECURE', false);
+    this.accessSecret = auth.accessSecret;
+    this.refreshSecret = auth.refreshSecret;
+    this.accessTtlMs = parseTtlToMs(auth.accessTtl);
+    this.refreshTtlMs = parseTtlToMs(auth.refreshTtl);
+    this.bcryptRounds = auth.bcryptRounds;
+    this.cookieSecure = auth.cookieSecure;
     this.dummyHash = bcrypt.hashSync(
       'dummy-password-for-timing-safety',
       this.bcryptRounds,

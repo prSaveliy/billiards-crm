@@ -1,8 +1,14 @@
-import { Injectable, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
-import { ConfigService } from '@nestjs/config';
+import {
+  Inject,
+  Injectable,
+  OnModuleDestroy,
+  OnModuleInit,
+} from '@nestjs/common';
+import type { ConfigType } from '@nestjs/config';
 import { PrismaPg } from '@prisma/adapter-pg';
 import { Pool } from 'pg';
 import { PrismaClient } from '../../generated/prisma/client';
+import { databaseConfig } from '../config';
 
 @Injectable()
 export class PrismaService
@@ -11,9 +17,11 @@ export class PrismaService
 {
   private readonly pool: Pool;
 
-  constructor(configService: ConfigService) {
-    const connectionString = configService.getOrThrow<string>('DATABASE_URL');
-    const pool = new Pool({ connectionString });
+  constructor(
+    @Inject(databaseConfig.KEY)
+    dbConfig: ConfigType<typeof databaseConfig>,
+  ) {
+    const pool = new Pool({ connectionString: dbConfig.url });
     const adapter = new PrismaPg(pool);
     super({ adapter });
     this.pool = pool;

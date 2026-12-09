@@ -1,13 +1,15 @@
 import {
   CanActivate,
   ExecutionContext,
+  Inject,
   Injectable,
   UnauthorizedException,
 } from '@nestjs/common';
-import { ConfigService } from '@nestjs/config';
+import type { ConfigType } from '@nestjs/config';
 import { Reflector } from '@nestjs/core';
 import { JwtService } from '@nestjs/jwt';
 import type { Request } from 'express';
+import { authConfig } from '../../config';
 import { PrismaService } from '../../prisma/prisma.service';
 import { IS_PUBLIC_KEY } from '../decorators/public.decorator';
 import type { AuthenticatedUser } from '../types/authenticated-user.type';
@@ -28,11 +30,11 @@ export class JwtAuthGuard implements CanActivate {
   constructor(
     private readonly reflector: Reflector,
     private readonly jwtService: JwtService,
-    private readonly configService: ConfigService,
+    @Inject(authConfig.KEY)
+    auth: ConfigType<typeof authConfig>,
     private readonly prisma: PrismaService,
   ) {
-    this.accessSecret =
-      this.configService.getOrThrow<string>('JWT_ACCESS_SECRET');
+    this.accessSecret = auth.accessSecret;
   }
 
   async canActivate(context: ExecutionContext): Promise<boolean> {
