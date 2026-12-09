@@ -117,20 +117,16 @@ export class AuthService {
     const tokenHash = this.sha256(rawToken);
     const expiresAt = new Date(Date.now() + EMAIL_VERIFICATION_TTL_MS);
 
-    const user = await this.prisma.$transaction(tx =>
-      this.authRepository.createUserWithPlayerAndVerificationToken(
-        {
-          firstName: dto.firstName.trim(),
-          lastName: dto.lastName.trim(),
-          email,
-          passwordHash,
-          dateOfBirth,
-          verificationTokenHash: tokenHash,
-          verificationExpiresAt: expiresAt,
-        },
-        tx,
-      ),
-    );
+    const user =
+      await this.authRepository.createUserWithPlayerAndVerificationToken({
+        firstName: dto.firstName.trim(),
+        lastName: dto.lastName.trim(),
+        email,
+        passwordHash,
+        dateOfBirth,
+        verificationTokenHash: tokenHash,
+        verificationExpiresAt: expiresAt,
+      });
 
     await this.mailerService.sendVerificationEmail(user.email, rawToken);
 
