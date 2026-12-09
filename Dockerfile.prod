@@ -24,10 +24,11 @@ RUN pnpm prisma generate && pnpm run build
 FROM build AS migrate
 CMD ["pnpm", "prisma", "migrate", "deploy"]
 
-# 4. Prune devDependencies for minimal runtime node_modules
-FROM build AS prod-deps
+# 4. Production-only node_modules (cached independently of src/ changes)
+FROM base AS prod-deps
+COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
 RUN --mount=type=cache,id=pnpm,target=/root/.local/share/pnpm/store \
-    pnpm prune --prod
+    pnpm install --prod --frozen-lockfile
 
 # 5. Minimal non-root runtime image (no corepack, no pnpm, no prisma CLI)
 FROM node:22-slim AS release
