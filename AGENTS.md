@@ -93,7 +93,7 @@ Schema additions (remaining ~5%):
 ### Required Database Patterns (Coursework Rubric)
 1. **Complex Transactional Creates:** Multi-table `INSERT`s inside `prisma.$transaction(...)` with pre-insert validation, FK/unique error mapping (`P2002` → `409`, `P2003` → `400`/`404`, `P2025` → `404`), and full rollback on failure (e.g., user + player signup, tournament + sponsors creation, match + participants + table reservation).
 2. **Hybrid Concurrency Control (Updates):**
-   - **Pessimistic locking (`SELECT ... FOR UPDATE`)** via `$queryRaw` inside a transaction for atomic slot/resource allocation: tournament registration (`max_participants` check) and billiard table assignment (`table_status = 'AVAILABLE'`). Keep locked transactions short and lock rows in deterministic order.
+   - **Pessimistic locking (`SELECT ... FOR NO KEY UPDATE`)** via `$queryRaw` inside a transaction for atomic slot/resource allocation: tournament registration (`max_participants` check) and billiard table assignment (`table_status = 'AVAILABLE'`). Prefer `FOR NO KEY UPDATE` over `FOR UPDATE` in PostgreSQL whenever we are not deleting the locked row or mutating its PK/UNIQUE columns, so concurrent child-table FK checks (`FOR KEY SHARE`) are not unnecessarily blocked. Keep locked transactions short and lock rows in deterministic order.
    - **Optimistic locking (`version` column)** for client-driven `GET → PATCH` edits on `match` and `tournament`: conditional `UPDATE ... SET version = version + 1 WHERE id = $1 AND version = $2` — return `409 Conflict` if 0 rows affected.
 3. **Hard & Soft Deletions:**
    - **Soft delete:** Deactivating a user sets `users.deleted_at = NOW()` and revokes all `refresh_token`s; regular queries filter `deleted_at IS NULL` while preserving historical match/tournament analytics.
@@ -118,3 +118,27 @@ Keep these up to date as features are implemented:
 - `README.md` — Project overview, tech stack, setup (`docker compose up`), running app/seed/tests, directory structure, API examples
 - `docs/schema.md` — ERD (Mermaid), table/column/constraint/index reference, 3NF normalization & indexing rationale
 - `docs/queries.md` — Business question, exact SQL, step-by-step explanation, and sample output for every analytical query
+
+## 9. Mandatory Code Quality Checks & Atomic Commit Workflow
+
+### Always-Required Quality Gate
+After every implementation step, run the mandatory checks before considering the step done:
+- **Code style (Prettier):** `pnpm format:check` (`.prettierrc`: `singleQuote: true`, `arrowParens: "avoid"`)
+- **Linting (ESLint):** `pnpm lint` (check-only, no `--fix`; `pnpm lint:fix` for auto-fixes)
+- **Typecheck:** `pnpm typecheck` (`tsc --noEmit`)
+- **Prisma schema validation:** `pnpm db:validate` (whenever `prisma/` exists or changes)
+- **Build:** `pnpm build` (`nest build`)
+- **Unit tests:** `pnpm test`
+- **Integration tests:** `pnpm test:e2e` (against `testdb`, required whenever DB, migrations, or HTTP routes are added/changed)
+
+Shortcut scripts in `package.json`:
+- `pnpm check` → `format:check && lint && typecheck && build && test`
+- `pnpm check:all` → `db:validate && check && test:e2e`
+
+If any check fails, inspect and fix the issue immediately, re-run the checks until green, and record a follow-up `fix(...)` commit if the failure was discovered after a prior commit.
+
+### Atomic Commit Workflow
+Follow the Conventional Commits rules in `.agents/skills/commit-and-push/SKILL.md` (`<type>(<scope>): <imperative lowercase description>`, no trailing period, stage explicit file paths — never `git add -A` or `git add .`, never add AI co-author trailers):
+1. **Plan commits up front:** Before executing a multi-step feature or task, present the ordered list of planned self-contained commits to the user for one-time approval.
+2. **Commit per logical step:** Once the plan is approved, execute each step, verify the mandatory quality checks pass, and create the local commit for that step (do **not** `git push` unless the user explicitly asks).
+3. **Fix commits:** If post-execution verification uncovers a lint, type, build, or test failure, fix it immediately and produce a dedicated `fix(<scope>): ...` commit so the branch always ends completely green.

@@ -1,0 +1,182 @@
+erDiagram
+    users ||--o| player : "has profile"
+    users ||--o{ refresh_token : "holds sessions"
+    users ||--o{ auth_token : "has verification or reset"
+    users ||--o{ tournament : "directs"
+
+    player ||--o{ team : "captains"
+    player ||--o{ team_member : "joins"
+    team ||--o{ team_member : "contains"
+
+    club ||--o{ billiard_table : "owns"
+    club ||--o{ tournament : "hosts"
+
+    tournament ||--o{ tournament_sponsor : "funded by"
+    sponsor ||--o{ tournament_sponsor : "sponsors"
+
+    tournament ||--o{ tournament_registration : "has entries"
+    player ||--o{ tournament_registration : "registers (XOR)"
+    team ||--o{ tournament_registration : "registers (XOR)"
+
+    tournament ||--o{ match : "schedules"
+    billiard_table ||--o{ match : "hosts"
+
+    match ||--o{ match_participant : "has sides"
+    player ||--o{ match_participant : "plays (XOR)"
+    team ||--o{ match_participant : "plays (XOR)"
+
+    users {
+        uuid user_id PK "UUIDv4"
+        varchar first_name
+        varchar last_name
+        varchar email UK
+        varchar password_hash
+        date date_of_birth
+        user_role role
+        timestamptz email_verified_at
+        timestamptz created_at
+        timestamptz updated_at
+        timestamptz deleted_at
+    }
+
+    refresh_token {
+        uuid token_id PK "UUIDv4"
+        uuid user_id FK
+        varchar token_hash UK
+        timestamptz expires_at
+        timestamptz created_at
+    }
+
+    auth_token {
+        uuid token_id PK "UUIDv4"
+        uuid user_id FK
+        auth_token_type type
+        varchar token_hash UK
+        timestamptz expires_at
+        timestamptz used_at
+        timestamptz created_at
+    }
+
+    player {
+        uuid player_id PK "UUIDv4"
+        uuid person_id FK "UK"
+        int rating
+        sports_title sports_title
+        timestamptz created_at
+        timestamptz updated_at
+    }
+
+    team {
+        uuid team_id PK "UUIDv7"
+        varchar team_name UK
+        uuid captain_id FK
+        timestamptz created_at
+        timestamptz updated_at
+    }
+
+    team_member {
+        uuid team_id PK,FK
+        uuid player_id PK,FK
+        timestamptz joined_at
+    }
+
+    club {
+        uuid club_id PK "UUIDv7"
+        varchar club_name
+        varchar city
+        varchar address
+        boolean is_active
+        timestamptz created_at
+        timestamptz updated_at
+    }
+
+    billiard_table {
+        uuid table_id PK "UUIDv7"
+        uuid club_id FK
+        smallint table_number
+        table_type table_type
+        table_status table_status
+        timestamptz created_at
+        timestamptz updated_at
+    }
+
+    sponsor {
+        uuid sponsor_id PK "UUIDv7"
+        varchar sponsor_name UK
+        varchar website_url
+        varchar contact_email
+        timestamptz created_at
+        timestamptz updated_at
+    }
+
+    tournament {
+        uuid tournament_id PK "UUIDv7"
+        uuid club_id FK
+        uuid director_id FK
+        varchar tournament_name
+        smallint max_participants
+        decimal entry_fee
+        decimal prize_pool
+        discipline discipline
+        format format
+        tournament_status tournament_status
+        timestamptz registration_deadline
+        timestamptz start_date
+        timestamptz end_date
+        int version
+        timestamptz created_at
+        timestamptz updated_at
+    }
+
+    tournament_sponsor {
+        uuid tournament_id PK,FK
+        uuid sponsor_id PK,FK
+        decimal contribution_amount
+        timestamptz sponsored_at
+    }
+
+    tournament_registration {
+        uuid tournament_registration_id PK "UUIDv7"
+        uuid tournament_id FK
+        uuid player_id FK
+        uuid team_id FK
+        smallint seed_number
+        payment_status payment_status
+        smallint final_placement
+        decimal prize_won
+        timestamptz registered_at
+        timestamptz updated_at
+    }
+
+    match {
+        uuid match_id PK "UUIDv7"
+        uuid tournament_id FK
+        uuid table_id FK
+        match_stage stage
+        smallint race_to_frames
+        smallint race_to_points
+        match_status match_status
+        timestamptz scheduled_at
+        timestamptz started_at
+        timestamptz finished_at
+        int version
+        timestamptz created_at
+        timestamptz updated_at
+    }
+
+    match_participant {
+        uuid match_participant_id PK "UUIDv7"
+        uuid match_id FK
+        uuid player_id FK
+        uuid team_id FK
+        smallint frames_won
+        smallint points
+        smallint race_to_frames
+        smallint race_to_points
+        smallint frame_points_target
+        smallint frame_points_bonus
+        participant_side side
+        boolean is_winner
+        timestamptz created_at
+        timestamptz updated_at
+    }
