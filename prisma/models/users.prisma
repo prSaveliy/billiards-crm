@@ -1,0 +1,17 @@
+model users {
+  user_id           String          @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  first_name        String          @db.VarChar(100)
+  last_name         String          @db.VarChar(100)
+  email             String          @unique @db.VarChar(320)
+  password_hash     String          @db.VarChar(255)
+  date_of_birth     DateTime        @db.Date
+  role              user_role       @default(PLAYER)
+  email_verified_at DateTime?       @db.Timestamptz(6)
+  created_at        DateTime        @default(now()) @db.Timestamptz(6)
+  updated_at        DateTime        @default(now()) @updatedAt @db.Timestamptz(6)
+  deleted_at        DateTime?       @db.Timestamptz(6)
+  player            player?
+  tournament        tournament[]
+  refresh_token     refresh_token[]
+  auth_token        auth_token[]
+}

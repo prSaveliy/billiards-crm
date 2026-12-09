@@ -1,0 +1,13 @@
+model team {
+  team_id                 String                    @id @default(dbgenerated("uuidv7()")) @db.Uuid
+  team_name               String                    @unique(map: "uq_team_name") @db.VarChar(100)
+  captain_id              String                    @db.Uuid
+  created_at              DateTime                  @default(now()) @db.Timestamptz(6)
+  updated_at              DateTime                  @default(now()) @updatedAt @db.Timestamptz(6)
+  match_participant       match_participant[]
+  player                  player                    @relation(fields: [captain_id], references: [player_id], onDelete: Restrict, onUpdate: NoAction)
+  team_member             team_member[]
+  tournament_registration tournament_registration[]
+
+  @@index([captain_id], map: "idx_team_captain_id")
+}

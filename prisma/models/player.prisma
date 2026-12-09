@@ -1,0 +1,13 @@
+model player {
+  player_id               String                    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  person_id               String                    @unique @db.Uuid
+  rating                  Int?
+  sports_title            sports_title              @default(NONE)
+  created_at              DateTime                  @default(now()) @db.Timestamptz(6)
+  updated_at              DateTime                  @default(now()) @updatedAt @db.Timestamptz(6)
+  match_participant       match_participant[]
+  users                   users                     @relation(fields: [person_id], references: [user_id], onDelete: Cascade, onUpdate: NoAction)
+  team                    team[]
+  team_member             team_member[]
+  tournament_registration tournament_registration[]
+}

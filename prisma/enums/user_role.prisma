@@ -1,0 +1,5 @@
+enum user_role {
+  PLAYER
+  DIRECTOR
+  ADMIN
+}

@@ -1,0 +1,4 @@
+enum auth_token_type {
+  EMAIL_VERIFICATION
+  PASSWORD_RESET
+}
