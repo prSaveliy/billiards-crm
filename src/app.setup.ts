@@ -1,12 +1,19 @@
 import { INestApplication, ValidationPipe } from '@nestjs/common';
 import type { ConfigType } from '@nestjs/config';
 import cookieParser from 'cookie-parser';
+import helmet from 'helmet';
 import { PrismaExceptionFilter } from './common/filters/prisma-exception.filter';
 import { appConfig } from './config';
 
 export function configureApp(app: INestApplication): void {
   const config = app.get<ConfigType<typeof appConfig>>(appConfig.KEY);
 
+  app.use(
+    helmet({
+      contentSecurityPolicy:
+        config.nodeEnv === 'production' ? undefined : false,
+    }),
+  );
   app.enableCors({
     origin: config.corsOrigins,
     credentials: true,
