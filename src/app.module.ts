@@ -1,10 +1,73 @@
 import { Module } from '@nestjs/common';
-import { AppController } from './app.controller';
-import { AppService } from './app.service';
+import { ConfigModule, ConfigService } from '@nestjs/config';
+import { APP_GUARD } from '@nestjs/core';
+import { ThrottlerGuard, ThrottlerModule } from '@nestjs/throttler';
+import { LoggerModule } from 'nestjs-pino';
+import { validateEnv } from './config/env.validation';
+import { HealthModule } from './health/health.module';
+import { MailerModule } from './mailer/mailer.module';
+import { PrismaModule } from './prisma/prisma.module';
 
 @Module({
-  imports: [],
-  controllers: [AppController],
-  providers: [AppService],
+  imports: [
+    ConfigModule.forRoot({
+      isGlobal: true,
+      validate: validateEnv,
+    }),
+    LoggerModule.forRootAsync({
+      inject: [ConfigService],
+      useFactory: (configService: ConfigService) => {
+        const nodeEnv = configService.get<string>('NODE_ENV', 'development');
+        const isDev = nodeEnv === 'development';
+        const isTest = nodeEnv === 'test';
+
+        return {
+          pinoHttp: {
+            level: isTest ? 'silent' : isDev ? 'debug' : 'info',
+            redact: {
+              paths: [
+                'req.headers.authorization',
+                'req.headers.cookie',
+                'res.headers["set-cookie"]',
+                'req.body.password',
+                'req.body.currentPassword',
+                'req.body.newPassword',
+              ],
+              censor: '[REDACTED]',
+            },
+            autoLogging: {
+              ignore: req => req.url === '/health' || req.url === '/ready',
+            },
+            ...(isDev
+              ? {
+                  transport: {
+                    target: 'pino-pretty',
+                    options: { colorize: true, singleLine: true },
+                  },
+                }
+              : {}),
+          },
+        };
+      },
+    }),
+    ThrottlerModule.forRoot({
+      throttlers: [
+        {
+          ttl: 60_000,
+          limit: 100,
+        },
+      ],
+    }),
+    PrismaModule,
+    MailerModule,
+    HealthModule,
+  ],
+  providers: [
+    ThrottlerGuard,
+    {
+      provide: APP_GUARD,
+      useExisting: ThrottlerGuard,
+    },
+  ],
 })
 export class AppModule {}
