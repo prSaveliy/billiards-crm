@@ -49,26 +49,6 @@ export class InMemoryMailerSpy {
   }
 }
 
-export function applyTestEnv(): void {
-  process.env.NODE_ENV = 'test';
-  process.env.PORT = process.env.PORT ?? '3001';
-  process.env.APP_URL = process.env.APP_URL ?? 'http://localhost:3001';
-  process.env.DATABASE_URL =
-    process.env.TEST_DATABASE_URL ??
-    'postgresql://postgres:postgres@localhost:5432/testdb?schema=public';
-  process.env.JWT_ACCESS_SECRET =
-    'test-access-secret-key-at-least-32-characters-long';
-  process.env.JWT_REFRESH_SECRET =
-    'test-refresh-secret-key-at-least-32-characters-long';
-  process.env.JWT_ACCESS_TTL = '15m';
-  process.env.JWT_REFRESH_TTL = '7d';
-  process.env.COOKIE_SECURE = 'false';
-  process.env.BCRYPT_ROUNDS = '4';
-  process.env.SMTP_HOST = 'localhost';
-  process.env.SMTP_PORT = '1025';
-  process.env.SMTP_FROM = 'noreply@billiard-crm.test';
-}
-
 export interface TestAppContext {
   app: INestApplication;
   prisma: PrismaService;
@@ -76,8 +56,6 @@ export interface TestAppContext {
 }
 
 export async function createTestApp(): Promise<TestAppContext> {
-  applyTestEnv();
-
   if (process.env.NODE_ENV !== 'test') {
     throw new Error('Refusing to start test app: NODE_ENV is not "test"');
   }
