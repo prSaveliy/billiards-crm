@@ -229,7 +229,9 @@ describe('Auth, RBAC & Health Integration Tests (testdb)', () => {
       expect(rawHeader).toContain('Path=/api/auth');
 
       const cookie1 = extractCookie(setCookie);
-      expect(await ctx.prisma.refresh_token.count()).toBe(1);
+      expect(
+        await ctx.prisma.refresh_token.count({ where: { revoked_at: null } }),
+      ).toBe(1);
 
       // Rotate via /refresh
       const refreshRes = await request(httpServer)
@@ -241,27 +243,116 @@ describe('Auth, RBAC & Health Integration Tests (testdb)', () => {
       expect(refreshBody.accessToken).toBeDefined();
       const cookie2 = extractCookie(refreshRes.headers['set-cookie']);
       expect(cookie2).not.toBe(cookie1);
-      expect(await ctx.prisma.refresh_token.count()).toBe(1);
+      expect(
+        await ctx.prisma.refresh_token.count({ where: { revoked_at: null } }),
+      ).toBe(1);
+      expect(await ctx.prisma.refresh_token.count()).toBe(2);
 
-      // Old rotated cookie is rejected
-      await request(httpServer)
+      // Old rotated cookie is rejected (within grace window: 401 without clearing cookie)
+      const graceReplayRes = await request(httpServer)
         .post('/api/auth/refresh')
         .set('Cookie', cookie1)
         .expect(401);
+      expect(graceReplayRes.headers['set-cookie']).toBeUndefined();
 
-      // Logout deletes DB row
+      // Logout revokes DB session
       await request(httpServer)
         .post('/api/auth/logout')
         .set('Cookie', cookie2)
         .expect(200);
 
-      expect(await ctx.prisma.refresh_token.count()).toBe(0);
+      expect(
+        await ctx.prisma.refresh_session.count({ where: { revoked_at: null } }),
+      ).toBe(0);
 
       // Refresh after logout fails
       await request(httpServer)
         .post('/api/auth/refresh')
         .set('Cookie', cookie2)
         .expect(401);
+    });
+
+    it('revokes compromised refresh_session on reuse after grace window without affecting other devices', async () => {
+      await registerAndVerify('reuse@club.local');
+
+      const deviceA = await request(httpServer)
+        .post('/api/auth/login')
+        .send({ email: 'reuse@club.local', password: 'StrongPass123!' })
+        .expect(200);
+      const deviceB = await request(httpServer)
+        .post('/api/auth/login')
+        .send({ email: 'reuse@club.local', password: 'StrongPass123!' })
+        .expect(200);
+
+      const cookieA1 = extractCookie(deviceA.headers['set-cookie']);
+      const cookieB1 = extractCookie(deviceB.headers['set-cookie']);
+
+      // Rotate Device A's cookie (simulating attacker using stolen cookieA1)
+      const rotatedA = await request(httpServer)
+        .post('/api/auth/refresh')
+        .set('Cookie', cookieA1)
+        .expect(200);
+      const cookieA2 = extractCookie(rotatedA.headers['set-cookie']);
+
+      // Backdate the revoked token beyond the 5s grace window
+      await ctx.prisma.refresh_token.updateMany({
+        where: { revoked_at: { not: null } },
+        data: {
+          created_at: new Date(Date.now() - 120_000),
+          revoked_at: new Date(Date.now() - 60_000),
+        },
+      });
+
+      // Replaying cookieA1 after grace window triggers reuse detection and clears cookie
+      const replayRes = await request(httpServer)
+        .post('/api/auth/refresh')
+        .set('Cookie', cookieA1)
+        .expect(401);
+      expect(replayRes.headers['set-cookie']).toBeDefined();
+
+      // Attacker's successor token cookieA2 is now dead
+      await request(httpServer)
+        .post('/api/auth/refresh')
+        .set('Cookie', cookieA2)
+        .expect(401);
+
+      // Device B's separate session remains active
+      await request(httpServer)
+        .post('/api/auth/refresh')
+        .set('Cookie', cookieB1)
+        .expect(200);
+    });
+
+    it('handles concurrent refresh requests atomically without 404 or double rotation', async () => {
+      await registerAndVerify('race@club.local');
+
+      const loginRes = await request(httpServer)
+        .post('/api/auth/login')
+        .send({ email: 'race@club.local', password: 'StrongPass123!' })
+        .expect(200);
+      const cookie1 = extractCookie(loginRes.headers['set-cookie']);
+
+      const [res1, res2] = await Promise.all([
+        request(httpServer).post('/api/auth/refresh').set('Cookie', cookie1),
+        request(httpServer).post('/api/auth/refresh').set('Cookie', cookie1),
+      ]);
+
+      const statuses = [res1.status, res2.status].sort((a, b) => a - b);
+      expect(statuses).toEqual([200, 401]);
+
+      expect(
+        await ctx.prisma.refresh_token.count({ where: { revoked_at: null } }),
+      ).toBe(1);
+      expect(
+        await ctx.prisma.refresh_session.count({ where: { revoked_at: null } }),
+      ).toBe(1);
+
+      const winner = res1.status === 200 ? res1 : res2;
+      const winningCookie = extractCookie(winner.headers['set-cookie']);
+      await request(httpServer)
+        .post('/api/auth/refresh')
+        .set('Cookie', winningCookie)
+        .expect(200);
     });
 
     it('logout-all requires auth and revokes all sessions for the user', async () => {
@@ -278,7 +369,9 @@ describe('Auth, RBAC & Health Integration Tests (testdb)', () => {
         .send({ email: 'multi@club.local', password: 'StrongPass123!' })
         .expect(200);
 
-      expect(await ctx.prisma.refresh_token.count()).toBe(2);
+      expect(
+        await ctx.prisma.refresh_session.count({ where: { revoked_at: null } }),
+      ).toBe(2);
 
       const accessToken = (login1.body as { accessToken: string }).accessToken;
       await request(httpServer)
@@ -286,7 +379,9 @@ describe('Auth, RBAC & Health Integration Tests (testdb)', () => {
         .set('Authorization', `Bearer ${accessToken}`)
         .expect(200);
 
-      expect(await ctx.prisma.refresh_token.count()).toBe(0);
+      expect(
+        await ctx.prisma.refresh_session.count({ where: { revoked_at: null } }),
+      ).toBe(0);
     });
   });
 
@@ -314,7 +409,9 @@ describe('Auth, RBAC & Health Integration Tests (testdb)', () => {
         .expect(200);
 
       // All sessions revoked
-      expect(await ctx.prisma.refresh_token.count()).toBe(0);
+      expect(
+        await ctx.prisma.refresh_session.count({ where: { revoked_at: null } }),
+      ).toBe(0);
       await request(httpServer)
         .post('/api/auth/refresh')
         .set('Cookie', oldCookie)

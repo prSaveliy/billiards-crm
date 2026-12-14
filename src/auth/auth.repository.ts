@@ -142,15 +142,13 @@ export class AuthRepository {
     });
   }
 
-  findValidRefreshToken(
+  findRefreshTokenWithSession(
     tokenHash: string,
     tx: Prisma.TransactionClient = this.prisma,
   ) {
-    return tx.refresh_token.findFirst({
-      where: {
-        token_hash: tokenHash,
-        expires_at: { gt: new Date() },
-      },
+    return tx.refresh_token.findUnique({
+      where: { token_hash: tokenHash },
+      include: { refresh_session: true },
     });
   }
 
@@ -160,10 +158,21 @@ export class AuthRepository {
     newTokenHash: string,
     newExpiresAt: Date,
     tx: Prisma.TransactionClient = this.prisma,
-  ): Promise<void> {
-    await tx.refresh_token.delete({
-      where: { token_id: oldTokenId },
+  ): Promise<boolean> {
+    const now = new Date();
+    const { count } = await tx.refresh_token.updateMany({
+      where: {
+        token_id: oldTokenId,
+        revoked_at: null,
+        refresh_session: { revoked_at: null },
+      },
+      data: { revoked_at: now },
     });
+
+    if (count !== 1) {
+      return false;
+    }
+
     await tx.refresh_token.create({
       data: {
         session_id: sessionId,
@@ -171,29 +180,47 @@ export class AuthRepository {
         expires_at: newExpiresAt,
       },
     });
+
+    return true;
   }
 
-  async deleteRefreshTokenByHash(
-    tokenHash: string,
+  async revokeSession(
+    sessionId: string,
     tx: Prisma.TransactionClient = this.prisma,
   ): Promise<void> {
-    await tx.refresh_token.deleteMany({
-      where: { token_hash: tokenHash },
+    await tx.refresh_session.updateMany({
+      where: { session_id: sessionId, revoked_at: null },
+      data: { revoked_at: new Date() },
     });
   }
 
-  async deleteAllRefreshTokensForUser(
+  async revokeSessionByTokenHash(
+    tokenHash: string,
+    tx: Prisma.TransactionClient = this.prisma,
+  ): Promise<void> {
+    await tx.refresh_session.updateMany({
+      where: {
+        revoked_at: null,
+        refresh_token: { some: { token_hash: tokenHash } },
+      },
+      data: { revoked_at: new Date() },
+    });
+  }
+
+  async revokeAllSessionsForUser(
     userId: string,
     exceptTokenHash?: string,
     tx: Prisma.TransactionClient = this.prisma,
   ): Promise<void> {
-    await tx.refresh_session.deleteMany({
+    await tx.refresh_session.updateMany({
       where: {
         user_id: userId,
+        revoked_at: null,
         ...(exceptTokenHash
           ? { refresh_token: { none: { token_hash: exceptTokenHash } } }
           : {}),
       },
+      data: { revoked_at: new Date() },
     });
   }
 
@@ -212,9 +239,7 @@ export class AuthRepository {
       where: { token_id: tokenId },
       data: { used_at: now },
     });
-    await tx.refresh_session.deleteMany({
-      where: { user_id: userId },
-    });
+    await this.revokeAllSessionsForUser(userId, undefined, tx);
   }
 
   async updatePasswordAndClearOtherSessions(
@@ -227,13 +252,6 @@ export class AuthRepository {
       where: { user_id: userId },
       data: { password_hash: newPasswordHash },
     });
-    await tx.refresh_session.deleteMany({
-      where: {
-        user_id: userId,
-        ...(keepTokenHash
-          ? { refresh_token: { none: { token_hash: keepTokenHash } } }
-          : {}),
-      },
-    });
+    await this.revokeAllSessionsForUser(userId, keepTokenHash, tx);
   }
 }

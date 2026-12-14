@@ -12,6 +12,8 @@ process.env.JWT_REFRESH_SECRET =
   'test-refresh-secret-key-at-least-32-characters-long';
 process.env.JWT_ACCESS_TTL = process.env.JWT_ACCESS_TTL ?? '15m';
 process.env.JWT_REFRESH_TTL = process.env.JWT_REFRESH_TTL ?? '7d';
+process.env.REFRESH_REUSE_GRACE_MS =
+  process.env.REFRESH_REUSE_GRACE_MS ?? '5000';
 process.env.COOKIE_SECURE = 'false';
 process.env.BCRYPT_ROUNDS = '4';
 process.env.SMTP_HOST = process.env.SMTP_HOST ?? 'localhost';

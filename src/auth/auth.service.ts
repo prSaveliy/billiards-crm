@@ -4,6 +4,7 @@ import {
   ForbiddenException,
   Inject,
   Injectable,
+  Logger,
   UnauthorizedException,
 } from '@nestjs/common';
 import type { ConfigType } from '@nestjs/config';
@@ -55,12 +56,20 @@ export function parseTtlToMs(ttl: string): number {
   return value * multipliers[unit];
 }
 
+export class RefreshRaceUnauthorizedException extends UnauthorizedException {
+  constructor() {
+    super('Refresh token was just rotated');
+  }
+}
+
 @Injectable()
 export class AuthService {
+  private readonly logger = new Logger(AuthService.name);
   private readonly accessSecret: string;
   private readonly refreshSecret: string;
   private readonly accessTtlMs: number;
   private readonly refreshTtlMs: number;
+  private readonly refreshReuseGraceMs: number;
   private readonly bcryptRounds: number;
   private readonly cookieSecure: boolean;
   private readonly dummyHash: string;
@@ -77,6 +86,7 @@ export class AuthService {
     this.refreshSecret = auth.refreshSecret;
     this.accessTtlMs = parseTtlToMs(auth.accessTtl);
     this.refreshTtlMs = parseTtlToMs(auth.refreshTtl);
+    this.refreshReuseGraceMs = auth.refreshReuseGraceMs;
     this.bcryptRounds = auth.bcryptRounds;
     this.cookieSecure = auth.cookieSecure;
     this.dummyHash = bcrypt.hashSync(
@@ -249,20 +259,46 @@ export class AuthService {
 
     const tokenHash = this.sha256(rawRefreshToken);
     const storedToken =
-      await this.authRepository.findValidRefreshToken(tokenHash);
+      await this.authRepository.findRefreshTokenWithSession(tokenHash);
     if (!storedToken) {
       throw new UnauthorizedException('Refresh session revoked or expired');
     }
 
+    if (storedToken.refresh_session.user_id !== payload.sub) {
+      throw new UnauthorizedException('Invalid refresh token payload');
+    }
+
+    if (
+      storedToken.refresh_session.revoked_at !== null ||
+      storedToken.expires_at <= new Date()
+    ) {
+      throw new UnauthorizedException('Refresh session revoked or expired');
+    }
+
+    if (storedToken.revoked_at !== null) {
+      const ageMs = Date.now() - storedToken.revoked_at.getTime();
+      if (ageMs < this.refreshReuseGraceMs) {
+        throw new RefreshRaceUnauthorizedException();
+      }
+      await this.authRepository.revokeSession(storedToken.session_id);
+      this.logger.warn({
+        msg: 'Refresh token reuse detected; session revoked',
+        userId: storedToken.refresh_session.user_id,
+        sessionId: storedToken.session_id,
+      });
+      throw new UnauthorizedException('Refresh token reuse detected');
+    }
+
     const user = await this.authRepository.findActiveUserById(payload.sub);
     if (!user || !user.email_verified_at) {
+      await this.authRepository.revokeSession(storedToken.session_id);
       throw new UnauthorizedException('Account is inactive');
     }
 
     const { accessToken, refreshToken, refreshExpiresAt } =
       await this.issueTokenPair(user);
 
-    await this.prisma.$transaction(tx =>
+    const rotated = await this.prisma.$transaction(tx =>
       this.authRepository.rotateRefreshToken(
         storedToken.token_id,
         storedToken.session_id,
@@ -271,6 +307,19 @@ export class AuthService {
         tx,
       ),
     );
+
+    if (!rotated) {
+      if (this.refreshReuseGraceMs === 0) {
+        await this.authRepository.revokeSession(storedToken.session_id);
+        this.logger.warn({
+          msg: 'Refresh token reuse detected; session revoked',
+          userId: storedToken.refresh_session.user_id,
+          sessionId: storedToken.session_id,
+        });
+        throw new UnauthorizedException('Refresh token reuse detected');
+      }
+      throw new RefreshRaceUnauthorizedException();
+    }
 
     return {
       response: { accessToken },
@@ -282,7 +331,7 @@ export class AuthService {
     rawRefreshToken: string | undefined,
   ): Promise<MessageResponseDto> {
     if (rawRefreshToken) {
-      await this.authRepository.deleteRefreshTokenByHash(
+      await this.authRepository.revokeSessionByTokenHash(
         this.sha256(rawRefreshToken),
       );
     }
@@ -290,7 +339,7 @@ export class AuthService {
   }
 
   async logoutAll(userId: string): Promise<MessageResponseDto> {
-    await this.authRepository.deleteAllRefreshTokensForUser(userId);
+    await this.authRepository.revokeAllSessionsForUser(userId);
     return { message: 'Logged out from all sessions.' };
   }
 

@@ -12,7 +12,11 @@ import type { authConfig } from '../config';
 import { MailerService } from '../mailer/mailer.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { AuthRepository, UserWithPlayer } from './auth.repository';
-import { AuthService, parseTtlToMs } from './auth.service';
+import {
+  AuthService,
+  parseTtlToMs,
+  RefreshRaceUnauthorizedException,
+} from './auth.service';
 
 const makeUser = (overrides: Partial<UserWithPlayer> = {}): UserWithPlayer => ({
   user_id: '11111111-1111-4111-8111-111111111111',
@@ -69,10 +73,11 @@ describe('AuthService', () => {
       markEmailVerifiedAndTokenUsed: jest.fn(),
       replaceUnusedAuthToken: jest.fn(),
       createRefreshToken: jest.fn(),
-      findValidRefreshToken: jest.fn(),
-      rotateRefreshToken: jest.fn(),
-      deleteRefreshTokenByHash: jest.fn(),
-      deleteAllRefreshTokensForUser: jest.fn(),
+      findRefreshTokenWithSession: jest.fn(),
+      rotateRefreshToken: jest.fn().mockResolvedValue(true),
+      revokeSession: jest.fn().mockResolvedValue(undefined),
+      revokeSessionByTokenHash: jest.fn().mockResolvedValue(undefined),
+      revokeAllSessionsForUser: jest.fn().mockResolvedValue(undefined),
       resetPasswordAndClearSessions: jest.fn(),
       updatePasswordAndClearOtherSessions: jest.fn(),
     } as unknown as jest.Mocked<AuthRepository>;
@@ -97,6 +102,7 @@ describe('AuthService', () => {
       refreshSecret: 'test-refresh-secret-key-at-least-32-characters',
       accessTtl: '15m',
       refreshTtl: '7d',
+      refreshReuseGraceMs: 5000,
       bcryptRounds: 4,
       cookieSecure: false,
     };
@@ -210,6 +216,28 @@ describe('AuthService', () => {
   });
 
   describe('refresh', () => {
+    const makeStoredToken = (
+      userId: string,
+      overrides: {
+        revoked_at?: Date | null;
+        expires_at?: Date;
+        session_revoked_at?: Date | null;
+      } = {},
+    ) => ({
+      token_id: 'tok-1',
+      session_id: 'sess-1',
+      token_hash: 'hash',
+      expires_at: overrides.expires_at ?? new Date(Date.now() + 60_000),
+      revoked_at: overrides.revoked_at ?? null,
+      created_at: new Date(Date.now() - 120_000),
+      refresh_session: {
+        session_id: 'sess-1',
+        user_id: userId,
+        created_at: new Date(Date.now() - 120_000),
+        revoked_at: overrides.session_revoked_at ?? null,
+      },
+    });
+
     it('rotates refresh token and issues new pair', async () => {
       const user = makeUser();
       jwtService.verifyAsync.mockResolvedValue({
@@ -217,15 +245,11 @@ describe('AuthService', () => {
         jti: 'jti-1',
         type: 'refresh',
       });
-      repo.findValidRefreshToken.mockResolvedValue({
-        token_id: 'tok-1',
-        session_id: 'sess-1',
-        token_hash: 'hash',
-        expires_at: new Date(Date.now() + 60_000),
-        revoked_at: null,
-        created_at: new Date(),
-      });
+      repo.findRefreshTokenWithSession.mockResolvedValue(
+        makeStoredToken(user.user_id),
+      );
       repo.findActiveUserById.mockResolvedValue(user);
+      repo.rotateRefreshToken.mockResolvedValue(true);
 
       const result = await service.refresh('valid.refresh.token');
 
@@ -238,6 +262,82 @@ describe('AuthService', () => {
       await expect(service.refresh(undefined)).rejects.toThrow(
         UnauthorizedException,
       );
+    });
+
+    it('throws 401 when refresh session is already revoked', async () => {
+      const user = makeUser();
+      jwtService.verifyAsync.mockResolvedValue({
+        sub: user.user_id,
+        jti: 'jti-1',
+        type: 'refresh',
+      });
+      repo.findRefreshTokenWithSession.mockResolvedValue(
+        makeStoredToken(user.user_id, {
+          session_revoked_at: new Date(Date.now() - 60_000),
+        }),
+      );
+
+      await expect(service.refresh('valid.refresh.token')).rejects.toThrow(
+        UnauthorizedException,
+      );
+      expect(repo.rotateRefreshToken.mock.calls).toHaveLength(0);
+    });
+
+    it('throws RefreshRaceUnauthorizedException without revoking session within grace window', async () => {
+      const user = makeUser();
+      jwtService.verifyAsync.mockResolvedValue({
+        sub: user.user_id,
+        jti: 'jti-1',
+        type: 'refresh',
+      });
+      repo.findRefreshTokenWithSession.mockResolvedValue(
+        makeStoredToken(user.user_id, {
+          revoked_at: new Date(Date.now() - 1_000),
+        }),
+      );
+
+      await expect(service.refresh('valid.refresh.token')).rejects.toThrow(
+        RefreshRaceUnauthorizedException,
+      );
+      expect(repo.revokeSession.mock.calls).toHaveLength(0);
+    });
+
+    it('revokes entire session when a revoked token is replayed after grace window', async () => {
+      const user = makeUser();
+      jwtService.verifyAsync.mockResolvedValue({
+        sub: user.user_id,
+        jti: 'jti-1',
+        type: 'refresh',
+      });
+      repo.findRefreshTokenWithSession.mockResolvedValue(
+        makeStoredToken(user.user_id, {
+          revoked_at: new Date(Date.now() - 60_000),
+        }),
+      );
+
+      await expect(service.refresh('valid.refresh.token')).rejects.toThrow(
+        UnauthorizedException,
+      );
+      expect(repo.revokeSession.mock.calls).toEqual([['sess-1']]);
+    });
+
+    it('throws RefreshRaceUnauthorizedException when atomic rotation loses race', async () => {
+      const user = makeUser();
+      jwtService.verifyAsync.mockResolvedValue({
+        sub: user.user_id,
+        jti: 'jti-1',
+        type: 'refresh',
+      });
+      repo.findRefreshTokenWithSession.mockResolvedValue(
+        makeStoredToken(user.user_id),
+      );
+      repo.findActiveUserById.mockResolvedValue(user);
+      repo.rotateRefreshToken.mockResolvedValue(false);
+
+      await expect(service.refresh('valid.refresh.token')).rejects.toThrow(
+        RefreshRaceUnauthorizedException,
+      );
+      expect(repo.revokeSession.mock.calls).toHaveLength(0);
     });
   });
 

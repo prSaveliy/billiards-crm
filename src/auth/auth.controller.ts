@@ -13,13 +13,14 @@ import {
   ApiOperation,
   ApiResponse,
   ApiTags,
+  ApiTooManyRequestsResponse,
 } from '@nestjs/swagger';
 import { Throttle } from '@nestjs/throttler';
 import type { Request, Response } from 'express';
 import { CurrentUser } from '../common/decorators/current-user.decorator';
 import { Public } from '../common/decorators/public.decorator';
 import type { AuthenticatedUser } from '../common/types/authenticated-user.type';
-import { AuthService } from './auth.service';
+import { AuthService, RefreshRaceUnauthorizedException } from './auth.service';
 import {
   LoginResponseDto,
   MessageResponseDto,
@@ -37,6 +38,9 @@ import { VerifyEmailDto } from './dto/verify-email.dto';
 const REFRESH_COOKIE_NAME = 'refresh_token';
 
 @ApiTags('Auth')
+@ApiTooManyRequestsResponse({
+  description: 'Rate limit exceeded (see Retry-After header)',
+})
 @Controller('auth')
 export class AuthController {
   constructor(private readonly authService: AuthService) {}
@@ -117,10 +121,12 @@ export class AuthController {
       );
       return response;
     } catch (error) {
-      res.clearCookie(
-        REFRESH_COOKIE_NAME,
-        this.authService.getRefreshCookieOptions(),
-      );
+      if (!(error instanceof RefreshRaceUnauthorizedException)) {
+        res.clearCookie(
+          REFRESH_COOKIE_NAME,
+          this.authService.getRefreshCookieOptions(),
+        );
+      }
       throw error;
     }
   }
