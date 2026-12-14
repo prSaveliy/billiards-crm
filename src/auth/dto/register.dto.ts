@@ -6,6 +6,7 @@ import {
   MaxLength,
   MinLength,
 } from 'class-validator';
+import { MaxBytes } from '../../common/validators/max-bytes.validator';
 
 export class RegisterDto {
   @ApiProperty({ example: 'Oleksandr' })
@@ -29,6 +30,7 @@ export class RegisterDto {
   @IsString()
   @MinLength(8)
   @MaxLength(72)
+  @MaxBytes(72)
   password!: string;
 
   @ApiProperty({ example: '1990-05-15' })

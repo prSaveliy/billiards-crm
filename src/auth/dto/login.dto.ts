@@ -1,5 +1,6 @@
 import { ApiProperty } from '@nestjs/swagger';
 import { IsEmail, IsString, MaxLength, MinLength } from 'class-validator';
+import { MaxBytes } from '../../common/validators/max-bytes.validator';
 
 export class LoginDto {
   @ApiProperty({ example: 'palamar@billiard-crm.local' })
@@ -11,5 +12,6 @@ export class LoginDto {
   @IsString()
   @MinLength(8)
   @MaxLength(72)
+  @MaxBytes(72)
   password!: string;
 }

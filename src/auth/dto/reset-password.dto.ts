@@ -1,5 +1,6 @@
 import { ApiProperty } from '@nestjs/swagger';
 import { IsString, Length, MaxLength, MinLength } from 'class-validator';
+import { MaxBytes } from '../../common/validators/max-bytes.validator';
 
 export class ResetPasswordDto {
   @ApiProperty({ description: '64-character hex password reset token' })
@@ -11,5 +12,6 @@ export class ResetPasswordDto {
   @IsString()
   @MinLength(8)
   @MaxLength(72)
+  @MaxBytes(72)
   newPassword!: string;
 }
