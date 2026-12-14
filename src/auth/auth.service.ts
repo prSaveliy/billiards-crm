@@ -13,7 +13,7 @@ import * as bcrypt from 'bcrypt';
 import * as crypto from 'node:crypto';
 import { auth_token_type } from '../../generated/prisma/client';
 import { authConfig } from '../config';
-import { MailerService } from '../mailer/mailer.service';
+import { EmailQueueService } from '../mailer/email-queue.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { AuthRepository, UserWithPlayer } from './auth.repository';
 import {
@@ -80,7 +80,7 @@ export class AuthService {
     private readonly jwtService: JwtService,
     @Inject(authConfig.KEY)
     auth: ConfigType<typeof authConfig>,
-    private readonly mailerService: MailerService,
+    private readonly emailQueue: EmailQueueService,
   ) {
     this.accessSecret = auth.accessSecret;
     this.refreshSecret = auth.refreshSecret;
@@ -138,7 +138,7 @@ export class AuthService {
         verificationExpiresAt: expiresAt,
       });
 
-    await this.mailerService.sendVerificationEmail(user.email, rawToken);
+    await this.emailQueue.enqueueVerificationEmail(user.email, rawToken);
 
     return {
       message: 'Registration successful. Please verify your email address.',
@@ -192,7 +192,7 @@ export class AuthService {
         ),
       );
 
-      await this.mailerService.sendVerificationEmail(user.email, rawToken);
+      await this.emailQueue.enqueueVerificationEmail(user.email, rawToken);
     }
 
     return {
@@ -367,7 +367,7 @@ export class AuthService {
         ),
       );
 
-      await this.mailerService.sendPasswordResetEmail(user.email, rawToken);
+      await this.emailQueue.enqueuePasswordResetEmail(user.email, rawToken);
     }
 
     return {

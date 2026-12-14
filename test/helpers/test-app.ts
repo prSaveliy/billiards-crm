@@ -3,7 +3,7 @@ import { Test } from '@nestjs/testing';
 import { ThrottlerGuard } from '@nestjs/throttler';
 import { AppModule } from '../../src/app.module';
 import { configureApp } from '../../src/app.setup';
-import { MailerService } from '../../src/mailer/mailer.service';
+import { EmailQueueService } from '../../src/mailer/email-queue.service';
 import { PrismaService } from '../../src/prisma/prisma.service';
 
 export interface SentEmail {
@@ -21,17 +21,17 @@ export class InMemoryMailerSpy {
     this.sent.length = 0;
   }
 
-  sendVerificationEmail(to: string, token: string): Promise<void> {
+  enqueueVerificationEmail(to: string, token: string): Promise<void> {
     this.sent.push({ type: 'verification', to, token });
     return Promise.resolve();
   }
 
-  sendPasswordResetEmail(to: string, token: string): Promise<void> {
+  enqueuePasswordResetEmail(to: string, token: string): Promise<void> {
     this.sent.push({ type: 'password-reset', to, token });
     return Promise.resolve();
   }
 
-  sendTournamentRegistrationEmail(
+  enqueueTournamentRegistrationEmail(
     to: string,
     tournamentName: string,
   ): Promise<void> {
@@ -39,7 +39,7 @@ export class InMemoryMailerSpy {
     return Promise.resolve();
   }
 
-  sendPaymentConfirmationEmail(
+  enqueuePaymentConfirmationEmail(
     to: string,
     tournamentName: string,
     status: string,
@@ -67,7 +67,7 @@ export async function createTestApp(
   const builder = Test.createTestingModule({
     imports: [AppModule],
   })
-    .overrideProvider(MailerService)
+    .overrideProvider(EmailQueueService)
     .useValue(mailer);
 
   if (!options.enableThrottling) {

@@ -1,3 +1,4 @@
+import { BullModule } from '@nestjs/bullmq';
 import { Module } from '@nestjs/common';
 import { ConfigModule } from '@nestjs/config';
 import type { ConfigType } from '@nestjs/config';
@@ -7,11 +8,13 @@ import { LoggerModule } from 'nestjs-pino';
 import { AuthModule } from './auth/auth.module';
 import { JwtAuthGuard } from './common/guards/jwt-auth.guard';
 import { RolesGuard } from './common/guards/roles.guard';
-import { appConfig, configLoaders } from './config';
+import { appConfig, configLoaders, redisConfig } from './config';
 import { validateEnv } from './config/env.validation';
 import { HealthModule } from './health/health.module';
 import { MailerModule } from './mailer/mailer.module';
 import { PrismaModule } from './prisma/prisma.module';
+
+const isTestEnv = process.env.NODE_ENV === 'test';
 
 @Module({
   imports: [
@@ -63,6 +66,19 @@ import { PrismaModule } from './prisma/prisma.module';
         },
       ],
     }),
+    ...(isTestEnv
+      ? []
+      : [
+          BullModule.forRootAsync({
+            inject: [redisConfig.KEY],
+            useFactory: (redis: ConfigType<typeof redisConfig>) => ({
+              connection: {
+                url: redis.url,
+                maxRetriesPerRequest: null,
+              },
+            }),
+          }),
+        ]),
     PrismaModule,
     MailerModule,
     AuthModule,

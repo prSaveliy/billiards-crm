@@ -9,7 +9,7 @@ import { JwtService } from '@nestjs/jwt';
 import * as bcrypt from 'bcrypt';
 import { sports_title, user_role } from '../../generated/prisma/client';
 import type { authConfig } from '../config';
-import { MailerService } from '../mailer/mailer.service';
+import { EmailQueueService } from '../mailer/email-queue.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { AuthRepository, UserWithPlayer } from './auth.repository';
 import {
@@ -58,7 +58,7 @@ describe('parseTtlToMs', () => {
 describe('AuthService', () => {
   let service: AuthService;
   let repo: jest.Mocked<AuthRepository>;
-  let mailer: jest.Mocked<MailerService>;
+  let emailQueue: jest.Mocked<EmailQueueService>;
   let jwtService: jest.Mocked<JwtService>;
   let prisma: { $transaction: jest.Mock };
 
@@ -86,12 +86,14 @@ describe('AuthService', () => {
       updatePasswordAndClearOtherSessions: jest.fn(),
     } as unknown as jest.Mocked<AuthRepository>;
 
-    mailer = {
-      sendVerificationEmail: jest.fn().mockResolvedValue(undefined),
-      sendPasswordResetEmail: jest.fn().mockResolvedValue(undefined),
-      sendTournamentRegistrationEmail: jest.fn().mockResolvedValue(undefined),
-      sendPaymentConfirmationEmail: jest.fn().mockResolvedValue(undefined),
-    } as unknown as jest.Mocked<MailerService>;
+    emailQueue = {
+      enqueueVerificationEmail: jest.fn().mockResolvedValue(undefined),
+      enqueuePasswordResetEmail: jest.fn().mockResolvedValue(undefined),
+      enqueueTournamentRegistrationEmail: jest
+        .fn()
+        .mockResolvedValue(undefined),
+      enqueuePaymentConfirmationEmail: jest.fn().mockResolvedValue(undefined),
+    } as unknown as jest.Mocked<EmailQueueService>;
 
     jwtService = {
       signAsync: jest
@@ -116,7 +118,7 @@ describe('AuthService', () => {
       repo,
       jwtService,
       authCfg,
-      mailer,
+      emailQueue,
     );
   });
 
@@ -137,11 +139,13 @@ describe('AuthService', () => {
       expect(res.user.email).toBe('palamar@club.local');
       expect(res.user).not.toHaveProperty('password_hash');
       expect(res.user.player?.playerId).toBe(created.player?.player_id);
-      expect(mailer.sendVerificationEmail.mock.calls).toHaveLength(1);
-      expect(mailer.sendVerificationEmail.mock.calls[0][0]).toBe(
+      expect(emailQueue.enqueueVerificationEmail.mock.calls).toHaveLength(1);
+      expect(emailQueue.enqueueVerificationEmail.mock.calls[0][0]).toBe(
         'palamar@club.local',
       );
-      expect(mailer.sendVerificationEmail.mock.calls[0][1]).toHaveLength(64);
+      expect(emailQueue.enqueueVerificationEmail.mock.calls[0][1]).toHaveLength(
+        64,
+      );
     });
 
     it('throws 409 Conflict when email already exists', async () => {
@@ -359,7 +363,7 @@ describe('AuthService', () => {
       const res = await service.forgotPassword({ email: 'nobody@club.local' });
 
       expect(res.message).toContain('If an account exists');
-      expect(mailer.sendPasswordResetEmail.mock.calls).toHaveLength(0);
+      expect(emailQueue.enqueuePasswordResetEmail.mock.calls).toHaveLength(0);
     });
   });
 
