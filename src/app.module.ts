@@ -8,6 +8,7 @@ import { LoggerModule } from 'nestjs-pino';
 import { AuthModule } from './auth/auth.module';
 import { JwtAuthGuard } from './common/guards/jwt-auth.guard';
 import { RolesGuard } from './common/guards/roles.guard';
+import { RedisThrottlerStorage } from './common/throttler/redis-throttler.storage';
 import { appConfig, configLoaders, redisConfig } from './config';
 import { validateEnv } from './config/env.validation';
 import { HealthModule } from './health/health.module';
@@ -58,13 +59,22 @@ const isTestEnv = process.env.NODE_ENV === 'test';
         };
       },
     }),
-    ThrottlerModule.forRoot({
-      throttlers: [
-        {
-          ttl: 60_000,
-          limit: 100,
-        },
-      ],
+    ThrottlerModule.forRootAsync({
+      inject: [appConfig.KEY, redisConfig.KEY],
+      useFactory: (
+        app: ConfigType<typeof appConfig>,
+        redis: ConfigType<typeof redisConfig>,
+      ) => ({
+        throttlers: [
+          {
+            ttl: 60_000,
+            limit: 100,
+          },
+        ],
+        ...(app.nodeEnv === 'test'
+          ? {}
+          : { storage: new RedisThrottlerStorage(redis.url) }),
+      }),
     }),
     ...(isTestEnv
       ? []
