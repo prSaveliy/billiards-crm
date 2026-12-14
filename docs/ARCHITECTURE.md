@@ -22,8 +22,9 @@ Database schema & ERD documentation live in [docs/schema.md](schema.md), [docs/e
 | ORM & Migrations | **Prisma v7** (`7.10.x` + `@prisma/adapter-pg`) | Multi-file schema in `prisma/`, `prisma.config.ts`, `previewFeatures = ["partialIndexes"]` |
 | Logging | **Pino** (`nestjs-pino`) | Structured JSON to stdout, redacting auth headers, cookies & passwords |
 | Validation & Docs | `class-validator` + `class-transformer` + `@nestjs/swagger` | Swagger UI at `/api/docs`, global `ValidationPipe` |
-| Auth | Email + Password (`bcrypt`/`scrypt`) + **Stateful JWT** | Access JWT (JSON body) + Refresh JWT (`HttpOnly` cookie, SHA-256 in DB) |
-| Mailer | **Nodemailer** + **Mailpit** (dev) | Dev inbox at `:8025`; in-memory spy in tests |
+| Auth | Email + Password (`bcrypt`) + **Stateful JWT** | Access JWT (`HS256`, `iss`/`aud`, `ver`) + Refresh JWT (`HttpOnly` cookie, `refresh_session` + rotated `refresh_token`) |
+| Queues & Cache | **BullMQ** + **Redis 7** (`ioredis`) | Async email dispatch, hourly expired-token cleanup scheduler, Sliding Window Log rate limiting |
+| Mailer | **Nodemailer** + **Mailpit** (`v1.24` dev) | Dev inbox at `:8025`; `InMemoryMailerSpy` in tests |
 | Testing | Nest CLI runner (Vitest/Jest) + **Supertest** | Real `testdb` integration tests + mocked unit tests (≥ 70% business logic coverage) |
 | Containerization | **Docker Compose** (`Dockerfile.dev` & `Dockerfile.prod`) | Dedicated one-shot `migrate` service, direct `node` PID 1, `USER node` |
 
@@ -105,27 +106,28 @@ See [docs/schema.md](schema.md) for the complete column, constraint, index, and 
 ## 4. Cross-Cutting Infrastructure
 
 ### 4.1 Environment Configuration
-Validated at boot in `ConfigModule.forRoot({ isGlobal: true })`:
-- `NODE_ENV` (`development` | `test` | `production`), `PORT` (`3000`), `APP_URL` (`http://localhost:3000`)
-- `DATABASE_URL` (PostgreSQL URI)
-- `JWT_ACCESS_SECRET` (≥ 32 bytes), `JWT_REFRESH_SECRET` (≥ 32 bytes), `JWT_ACCESS_TTL` (`15m`), `JWT_REFRESH_TTL` (`7d`)
-- `COOKIE_SECURE` (`true` in prod, `false` in dev/test), `BCRYPT_ROUNDS` (`12` prod/dev, `4` test)
+Validated at boot in `ConfigModule.forRoot({ isGlobal: true })` (single validated `EnvConfig` source consumed by all `registerAs` factories; production enforces `COOKIE_SECURE=true` and `https://` for `APP_URL`/`FRONTEND_URL`):
+- `NODE_ENV` (`development` | `test` | `production`), `PORT` (`3000`), `APP_URL` (`http://localhost:3000`), `FRONTEND_URL` (`http://localhost:5173`), `CORS_ORIGINS`
+- `DATABASE_URL` (PostgreSQL URI), `REDIS_URL` (`redis://localhost:6379`)
+- `JWT_ACCESS_SECRET` (≥ 32 bytes), `JWT_REFRESH_SECRET` (≥ 32 bytes), `JWT_ACCESS_TTL` (`15m`), `JWT_REFRESH_TTL` (`7d`), `JWT_ISSUER`, `JWT_AUDIENCE`, `REFRESH_REUSE_GRACE_MS` (`5000`)
+- `COOKIE_SECURE` (defaults `true` in prod, `false` in dev/test), `TOKEN_CLEANUP_ENABLED` (`true` in dev/prod, `false` in test), `BCRYPT_ROUNDS` (`12` prod/dev, `4` test)
 - `SMTP_HOST` (`mailpit` in Docker), `SMTP_PORT` (`1025`), `SMTP_USER`, `SMTP_PASS`, `SMTP_FROM`
 
 ### 4.2 Shared `configureApp(app)` (`src/app.setup.ts`)
 Called by both `src/main.ts` and integration tests:
-- `cookie-parser()` middleware
+- `helmet()` + CORS + `cookie-parser()` middleware
 - Global prefix `api` excluding `['health', 'ready']`
 - Global `ValidationPipe({ whitelist: true, forbidNonWhitelisted: true, transform: true })`
-- Global `PrismaExceptionFilter`:
+- Global `AllExceptionsFilter` + `PrismaExceptionFilter` returning consistent `{ statusCode, error, message, requestId, timestamp }`:
   - `P2002` / PG `23505` → `409 Conflict`
-  - `P2003` / PG `23514` (`CHECK` violation) → `400 Bad Request`
+  - `P2003` / PG `23514` / PG `23503` → `400 Bad Request`
   - `P2025` → `404 Not Found`
+  - Unmapped `P2010` & unknown errors → `500 Internal Server Error` (logged with metadata + stack)
 - `app.enableShutdownHooks()` in `src/main.ts` + Swagger UI at `/api/docs`
 
-### 4.3 Health & Logging
-- `GET /health` (`@Public()`, `200`, no DB touch) & `GET /ready` (`@Public()`, `200`/`503`, `SELECT 1`).
-- `nestjs-pino` structured JSON logs to stdout, redacting `req.headers.authorization`, `req.headers.cookie`, `res.headers['set-cookie']`, and `req.body.password`; `/health` and `/ready` excluded from request logs.
+### 4.3 Health, Request IDs & Logging
+- `GET /health` (`@Public()`, `@SkipThrottle()`, `200`, no DB touch) & `GET /ready` (`@Public()`, `@SkipThrottle()`, `200`/`503`, `SELECT 1`).
+- `nestjs-pino` structured JSON logs to stdout with `genReqId` (propagates or generates `X-Request-Id` header), redacting `req.headers.authorization`, `req.headers.cookie`, `res.headers['set-cookie']`, and password fields; `/health` and `/ready` excluded from request logs.
 
 ---
 
