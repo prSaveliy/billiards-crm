@@ -70,7 +70,7 @@ describe('AuthService', () => {
       findActiveUserById: jest.fn(),
       createUserWithPlayerAndVerificationToken: jest.fn(),
       findValidAuthToken: jest.fn(),
-      markEmailVerifiedAndTokenUsed: jest.fn(),
+      markEmailVerifiedAndTokenUsed: jest.fn().mockResolvedValue(true),
       replaceUnusedAuthToken: jest.fn(),
       createRefreshToken: jest.fn(),
       findRefreshTokenWithSession: jest.fn(),
@@ -78,7 +78,7 @@ describe('AuthService', () => {
       revokeSession: jest.fn().mockResolvedValue(undefined),
       revokeSessionByTokenHash: jest.fn().mockResolvedValue(undefined),
       revokeAllSessionsForUser: jest.fn().mockResolvedValue(undefined),
-      resetPasswordAndClearSessions: jest.fn(),
+      resetPasswordAndClearSessions: jest.fn().mockResolvedValue(true),
       updatePasswordAndClearOtherSessions: jest.fn(),
     } as unknown as jest.Mocked<AuthRepository>;
 
@@ -349,6 +349,45 @@ describe('AuthService', () => {
 
       expect(res.message).toContain('If an account exists');
       expect(mailer.sendPasswordResetEmail.mock.calls).toHaveLength(0);
+    });
+  });
+
+  describe('verifyEmail & resetPassword atomic consumption', () => {
+    it('throws 400 when verification token was already consumed concurrently', async () => {
+      repo.findValidAuthToken.mockResolvedValue({
+        token_id: 'tok-v1',
+        user_id: '11111111-1111-4111-8111-111111111111',
+        type: 'EMAIL_VERIFICATION',
+        token_hash: 'hash',
+        expires_at: new Date(Date.now() + 60_000),
+        used_at: null,
+        created_at: new Date(),
+      });
+      repo.markEmailVerifiedAndTokenUsed.mockResolvedValue(false);
+
+      await expect(
+        service.verifyEmail({ token: 'a'.repeat(64) }),
+      ).rejects.toThrow(BadRequestException);
+    });
+
+    it('throws 400 when password reset token was already consumed concurrently', async () => {
+      repo.findValidAuthToken.mockResolvedValue({
+        token_id: 'tok-r1',
+        user_id: '11111111-1111-4111-8111-111111111111',
+        type: 'PASSWORD_RESET',
+        token_hash: 'hash',
+        expires_at: new Date(Date.now() + 60_000),
+        used_at: null,
+        created_at: new Date(),
+      });
+      repo.resetPasswordAndClearSessions.mockResolvedValue(false);
+
+      await expect(
+        service.resetPassword({
+          token: 'a'.repeat(64),
+          newPassword: 'NewPassword123!',
+        }),
+      ).rejects.toThrow(BadRequestException);
     });
   });
 });

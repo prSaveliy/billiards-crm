@@ -157,13 +157,16 @@ export class AuthService {
       throw new BadRequestException('Invalid or expired verification token');
     }
 
-    await this.prisma.$transaction(tx =>
+    const verified = await this.prisma.$transaction(tx =>
       this.authRepository.markEmailVerifiedAndTokenUsed(
         authToken.user_id,
         authToken.token_id,
         tx,
       ),
     );
+    if (!verified) {
+      throw new BadRequestException('Invalid or expired verification token');
+    }
 
     return { message: 'Email verified successfully.' };
   }
@@ -387,7 +390,7 @@ export class AuthService {
       this.bcryptRounds,
     );
 
-    await this.prisma.$transaction(tx =>
+    const reset = await this.prisma.$transaction(tx =>
       this.authRepository.resetPasswordAndClearSessions(
         authToken.user_id,
         authToken.token_id,
@@ -395,6 +398,9 @@ export class AuthService {
         tx,
       ),
     );
+    if (!reset) {
+      throw new BadRequestException('Invalid or expired password reset token');
+    }
 
     return {
       message: 'Password reset successfully. Please log in again.',

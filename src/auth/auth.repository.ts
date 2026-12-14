@@ -77,24 +77,45 @@ export class AuthRepository {
         type,
         used_at: null,
         expires_at: { gt: new Date() },
+        users: { deleted_at: null },
       },
     });
+  }
+
+  private async consumeAuthToken(
+    tokenId: string,
+    now: Date,
+    tx: Prisma.TransactionClient,
+  ): Promise<boolean> {
+    const { count } = await tx.auth_token.updateMany({
+      where: {
+        token_id: tokenId,
+        used_at: null,
+        expires_at: { gt: now },
+        users: { deleted_at: null },
+      },
+      data: { used_at: now },
+    });
+
+    return count === 1;
   }
 
   async markEmailVerifiedAndTokenUsed(
     userId: string,
     tokenId: string,
     tx: Prisma.TransactionClient = this.prisma,
-  ): Promise<void> {
+  ): Promise<boolean> {
     const now = new Date();
+    const consumed = await this.consumeAuthToken(tokenId, now, tx);
+    if (!consumed) {
+      return false;
+    }
+
     await tx.users.update({
       where: { user_id: userId },
       data: { email_verified_at: now },
     });
-    await tx.auth_token.update({
-      where: { token_id: tokenId },
-      data: { used_at: now },
-    });
+    return true;
   }
 
   async replaceUnusedAuthToken(
@@ -229,17 +250,19 @@ export class AuthRepository {
     tokenId: string,
     newPasswordHash: string,
     tx: Prisma.TransactionClient = this.prisma,
-  ): Promise<void> {
+  ): Promise<boolean> {
     const now = new Date();
+    const consumed = await this.consumeAuthToken(tokenId, now, tx);
+    if (!consumed) {
+      return false;
+    }
+
     await tx.users.update({
       where: { user_id: userId },
       data: { password_hash: newPasswordHash },
     });
-    await tx.auth_token.update({
-      where: { token_id: tokenId },
-      data: { used_at: now },
-    });
     await this.revokeAllSessionsForUser(userId, undefined, tx);
+    return true;
   }
 
   async updatePasswordAndClearOtherSessions(

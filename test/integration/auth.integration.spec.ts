@@ -503,5 +503,126 @@ describe('Auth, RBAC & Health Integration Tests (testdb)', () => {
         .send({ email: 'deleted@club.local', password: 'StrongPass123!' })
         .expect(401);
     });
+
+    it('consumes reset-password token atomically under concurrent requests', async () => {
+      await registerAndVerify('resetrace@club.local');
+
+      await request(httpServer)
+        .post('/api/auth/forgot-password')
+        .send({ email: 'resetrace@club.local' })
+        .expect(200);
+
+      const resetEmail = mailer.sent.find(m => m.type === 'password-reset');
+      expect(resetEmail?.token).toHaveLength(64);
+
+      const [res1, res2] = await Promise.all([
+        request(httpServer)
+          .post('/api/auth/reset-password')
+          .send({ token: resetEmail!.token, newPassword: 'PasswordOne123!' }),
+        request(httpServer)
+          .post('/api/auth/reset-password')
+          .send({ token: resetEmail!.token, newPassword: 'PasswordTwo123!' }),
+      ]);
+
+      const statuses = [res1.status, res2.status].sort((a, b) => a - b);
+      expect(statuses).toEqual([200, 400]);
+
+      const winningPassword =
+        res1.status === 200 ? 'PasswordOne123!' : 'PasswordTwo123!';
+      const losingPassword =
+        res1.status === 200 ? 'PasswordTwo123!' : 'PasswordOne123!';
+
+      await request(httpServer)
+        .post('/api/auth/login')
+        .send({ email: 'resetrace@club.local', password: winningPassword })
+        .expect(200);
+      await request(httpServer)
+        .post('/api/auth/login')
+        .send({ email: 'resetrace@club.local', password: losingPassword })
+        .expect(401);
+    });
+
+    it('consumes verify-email token atomically under concurrent requests', async () => {
+      await request(httpServer)
+        .post('/api/auth/register')
+        .send({
+          firstName: 'Verify',
+          lastName: 'Race',
+          email: 'verifyrace@club.local',
+          password: 'StrongPass123!',
+          dateOfBirth: '1994-07-01',
+        })
+        .expect(201);
+
+      const token = mailer.sent[0].token!;
+      const [res1, res2] = await Promise.all([
+        request(httpServer).post('/api/auth/verify-email').send({ token }),
+        request(httpServer).post('/api/auth/verify-email').send({ token }),
+      ]);
+
+      const statuses = [res1.status, res2.status].sort((a, b) => a - b);
+      expect(statuses).toEqual([200, 400]);
+    });
+
+    it('rejects verify-email and reset-password tokens for soft-deleted users', async () => {
+      // 1. Soft-deleted user cannot verify email
+      const regRes = await request(httpServer)
+        .post('/api/auth/register')
+        .send({
+          firstName: 'Deleted',
+          lastName: 'Verify',
+          email: 'delverify@club.local',
+          password: 'StrongPass123!',
+          dateOfBirth: '1994-07-01',
+        })
+        .expect(201);
+      const delUserId = (regRes.body as { user: { userId: string } }).user
+        .userId;
+      const verifyToken = mailer.sent[0].token!;
+
+      await ctx.prisma.users.update({
+        where: { user_id: delUserId },
+        data: { deleted_at: new Date() },
+      });
+
+      await request(httpServer)
+        .post('/api/auth/verify-email')
+        .send({ token: verifyToken })
+        .expect(400);
+
+      const afterVerify = await ctx.prisma.users.findUnique({
+        where: { user_id: delUserId },
+      });
+      expect(afterVerify?.email_verified_at).toBeNull();
+
+      // 2. Soft-deleted user cannot reset password
+      const { user } = await registerAndVerify('delreset@club.local');
+      const beforeReset = await ctx.prisma.users.findUnique({
+        where: { user_id: user.userId },
+      });
+
+      await request(httpServer)
+        .post('/api/auth/forgot-password')
+        .send({ email: 'delreset@club.local' })
+        .expect(200);
+      const resetToken = mailer.sent.find(
+        m => m.type === 'password-reset',
+      )!.token!;
+
+      await ctx.prisma.users.update({
+        where: { user_id: user.userId },
+        data: { deleted_at: new Date() },
+      });
+
+      await request(httpServer)
+        .post('/api/auth/reset-password')
+        .send({ token: resetToken, newPassword: 'ShouldNotWork123!' })
+        .expect(400);
+
+      const afterReset = await ctx.prisma.users.findUnique({
+        where: { user_id: user.userId },
+      });
+      expect(afterReset?.password_hash).toBe(beforeReset?.password_hash);
+    });
   });
 });
