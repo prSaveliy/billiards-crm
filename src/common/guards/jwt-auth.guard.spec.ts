@@ -4,14 +4,14 @@ import { Reflector } from '@nestjs/core';
 import { JwtService } from '@nestjs/jwt';
 import { user_role } from '../../../generated/prisma/client';
 import type { authConfig } from '../../config';
-import { PrismaService } from '../../prisma/prisma.service';
+import { UsersRepository } from '../../users/users.repository';
 import { JwtAuthGuard } from './jwt-auth.guard';
 
 describe('JwtAuthGuard', () => {
   let guard: JwtAuthGuard;
   let reflector: jest.Mocked<Reflector>;
   let jwtService: jest.Mocked<JwtService>;
-  let prisma: { users: { findFirst: jest.Mock } };
+  let usersRepository: jest.Mocked<UsersRepository>;
 
   const makeContext = (authHeader?: string): ExecutionContext =>
     ({
@@ -33,11 +33,9 @@ describe('JwtAuthGuard', () => {
       verifyAsync: jest.fn(),
     } as unknown as jest.Mocked<JwtService>;
 
-    prisma = {
-      users: {
-        findFirst: jest.fn(),
-      },
-    };
+    usersRepository = {
+      findActiveAuthUser: jest.fn(),
+    } as unknown as jest.Mocked<UsersRepository>;
 
     const authCfg: ConfigType<typeof authConfig> = {
       accessSecret: 'test-access-secret-key-at-least-32-characters',
@@ -52,12 +50,7 @@ describe('JwtAuthGuard', () => {
       bcryptRounds: 4,
     };
 
-    guard = new JwtAuthGuard(
-      reflector,
-      jwtService,
-      authCfg,
-      prisma as unknown as PrismaService,
-    );
+    guard = new JwtAuthGuard(reflector, jwtService, authCfg, usersRepository);
   });
 
   it('allows request when payload ver matches user token_version', async () => {
@@ -68,7 +61,7 @@ describe('JwtAuthGuard', () => {
       ver: 2,
       type: 'access',
     });
-    prisma.users.findFirst.mockResolvedValue({
+    usersRepository.findActiveAuthUser.mockResolvedValue({
       user_id: 'user-1',
       email: 'p@club.local',
       role: user_role.PLAYER,
@@ -96,7 +89,7 @@ describe('JwtAuthGuard', () => {
       ver: 1,
       type: 'access',
     });
-    prisma.users.findFirst.mockResolvedValue({
+    usersRepository.findActiveAuthUser.mockResolvedValue({
       user_id: 'user-1',
       email: 'p@club.local',
       role: user_role.PLAYER,

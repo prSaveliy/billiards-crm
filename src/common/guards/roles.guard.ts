@@ -5,12 +5,9 @@ import {
   Injectable,
 } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
-import type { Request } from 'express';
 import type { user_role } from '../../../generated/prisma/client';
 import { ROLES_KEY } from '../decorators/roles.decorator';
-import type { AuthenticatedUser } from '../types/authenticated-user.type';
-
-type RequestWithUser = Request & { user?: AuthenticatedUser };
+import type { RequestWithUser } from '../types/request-with-user.type';
 
 @Injectable()
 export class RolesGuard implements CanActivate {

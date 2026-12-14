@@ -8,11 +8,10 @@ import {
 import type { ConfigType } from '@nestjs/config';
 import { Reflector } from '@nestjs/core';
 import { JwtService } from '@nestjs/jwt';
-import type { Request } from 'express';
 import { authConfig } from '../../config';
-import { PrismaService } from '../../prisma/prisma.service';
+import { UsersRepository } from '../../users/users.repository';
 import { IS_PUBLIC_KEY } from '../decorators/public.decorator';
-import type { AuthenticatedUser } from '../types/authenticated-user.type';
+import type { RequestWithUser } from '../types/request-with-user.type';
 
 interface AccessTokenPayload {
   sub: string;
@@ -21,8 +20,6 @@ interface AccessTokenPayload {
   ver: number;
   type: string;
 }
-
-type RequestWithUser = Request & { user?: AuthenticatedUser };
 
 @Injectable()
 export class JwtAuthGuard implements CanActivate {
@@ -35,7 +32,7 @@ export class JwtAuthGuard implements CanActivate {
     private readonly jwtService: JwtService,
     @Inject(authConfig.KEY)
     auth: ConfigType<typeof authConfig>,
-    private readonly prisma: PrismaService,
+    private readonly usersRepository: UsersRepository,
   ) {
     this.accessSecret = auth.accessSecret;
     this.jwtIssuer = auth.issuer;
@@ -78,21 +75,7 @@ export class JwtAuthGuard implements CanActivate {
       throw new UnauthorizedException('Invalid token type');
     }
 
-    const user = await this.prisma.users.findFirst({
-      where: {
-        user_id: payload.sub,
-        deleted_at: null,
-      },
-      select: {
-        user_id: true,
-        email: true,
-        role: true,
-        token_version: true,
-        player: {
-          select: { player_id: true },
-        },
-      },
-    });
+    const user = await this.usersRepository.findActiveAuthUser(payload.sub);
 
     if (!user) {
       throw new UnauthorizedException('Account is inactive or does not exist');
