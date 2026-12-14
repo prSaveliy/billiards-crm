@@ -69,6 +69,11 @@ import { PrismaModule } from './prisma/prisma.module';
     HealthModule,
   ],
   providers: [
+    ThrottlerGuard,
+    {
+      provide: APP_GUARD,
+      useExisting: ThrottlerGuard,
+    },
     {
       provide: APP_GUARD,
       useExisting: JwtAuthGuard,
@@ -76,11 +81,6 @@ import { PrismaModule } from './prisma/prisma.module';
     {
       provide: APP_GUARD,
       useExisting: RolesGuard,
-    },
-    ThrottlerGuard,
-    {
-      provide: APP_GUARD,
-      useExisting: ThrottlerGuard,
     },
   ],
 })

@@ -55,21 +55,28 @@ export interface TestAppContext {
   mailer: InMemoryMailerSpy;
 }
 
-export async function createTestApp(): Promise<TestAppContext> {
+export async function createTestApp(
+  options: { enableThrottling?: boolean } = {},
+): Promise<TestAppContext> {
   if (process.env.NODE_ENV !== 'test') {
     throw new Error('Refusing to start test app: NODE_ENV is not "test"');
   }
 
   const mailer = new InMemoryMailerSpy();
 
-  const moduleRef = await Test.createTestingModule({
+  const builder = Test.createTestingModule({
     imports: [AppModule],
   })
     .overrideProvider(MailerService)
-    .useValue(mailer)
-    .overrideProvider(ThrottlerGuard)
-    .useValue({ canActivate: () => true })
-    .compile();
+    .useValue(mailer);
+
+  if (!options.enableThrottling) {
+    builder
+      .overrideProvider(ThrottlerGuard)
+      .useValue({ canActivate: () => true });
+  }
+
+  const moduleRef = await builder.compile();
 
   const app = moduleRef.createNestApplication();
   configureApp(app);

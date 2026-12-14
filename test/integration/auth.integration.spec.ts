@@ -626,3 +626,29 @@ describe('Auth, RBAC & Health Integration Tests (testdb)', () => {
     });
   });
 });
+
+describe('Rate Limiting & Guard Order (testdb)', () => {
+  let ctx: TestAppContext;
+  let httpServer: Server;
+
+  beforeAll(async () => {
+    ctx = await createTestApp({ enableThrottling: true });
+    httpServer = ctx.app.getHttpServer() as Server;
+  });
+
+  afterAll(async () => {
+    await ctx.app.close();
+  });
+
+  it('throttles unauthenticated requests before JwtAuthGuard runs and skips /health', async () => {
+    for (let i = 0; i < 5; i++) {
+      await request(httpServer).post('/api/auth/change-password').expect(401);
+    }
+
+    // 6th request hits ThrottlerGuard (429) before JwtAuthGuard (401)
+    await request(httpServer).post('/api/auth/change-password').expect(429);
+
+    // /health is @SkipThrottle()
+    await request(httpServer).get('/health').expect(200);
+  });
+});
