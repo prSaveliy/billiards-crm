@@ -15,6 +15,7 @@ describe('PrismaExceptionFilter', () => {
     statusMock = jest.fn().mockReturnValue({ json: jsonMock });
     host = {
       switchToHttp: () => ({
+        getRequest: () => ({ id: 'req-1' }),
         getResponse: () => ({ status: statusMock }),
       }),
     } as unknown as ArgumentsHost;

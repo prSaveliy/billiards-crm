@@ -5,6 +5,7 @@ import type { ConfigType } from '@nestjs/config';
 import { APP_GUARD } from '@nestjs/core';
 import { ThrottlerGuard, ThrottlerModule } from '@nestjs/throttler';
 import { LoggerModule } from 'nestjs-pino';
+import * as crypto from 'node:crypto';
 import { AuthModule } from './auth/auth.module';
 import { JwtAuthGuard } from './common/guards/jwt-auth.guard';
 import { RolesGuard } from './common/guards/roles.guard';
@@ -34,6 +35,17 @@ const isTestEnv = process.env.NODE_ENV === 'test';
         return {
           pinoHttp: {
             level: isTest ? 'silent' : isDev ? 'debug' : 'info',
+            genReqId: (req, res) => {
+              const header = req.headers['x-request-id'];
+              const id =
+                typeof header === 'string' &&
+                header.length > 0 &&
+                header.length <= 128
+                  ? header
+                  : crypto.randomUUID();
+              res.setHeader('X-Request-Id', id);
+              return id;
+            },
             redact: {
               paths: [
                 'req.headers.authorization',

@@ -5,8 +5,10 @@ import {
   HttpStatus,
   Logger,
 } from '@nestjs/common';
-import type { Response } from 'express';
+import type { Request, Response } from 'express';
 import { Prisma } from '../../../generated/prisma/client';
+
+type RequestWithId = Request & { id?: string | number };
 
 @Catch(Prisma.PrismaClientKnownRequestError)
 export class PrismaExceptionFilter implements ExceptionFilter {
@@ -17,7 +19,12 @@ export class PrismaExceptionFilter implements ExceptionFilter {
     host: ArgumentsHost,
   ): void {
     const ctx = host.switchToHttp();
+    const request = ctx.getRequest<RequestWithId>();
     const response = ctx.getResponse<Response>();
+    const requestId =
+      request?.id !== undefined
+        ? String(request.id)
+        : (response.getHeader?.('X-Request-Id')?.toString() ?? null);
 
     let statusCode = HttpStatus.INTERNAL_SERVER_ERROR;
     let message = 'Internal database error';
@@ -75,6 +82,8 @@ export class PrismaExceptionFilter implements ExceptionFilter {
       statusCode,
       error,
       message,
+      requestId,
+      timestamp: new Date().toISOString(),
     });
   }
 }

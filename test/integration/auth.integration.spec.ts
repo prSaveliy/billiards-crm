@@ -71,9 +71,23 @@ describe('Auth, RBAC & Health Integration Tests (testdb)', () => {
   };
 
   describe('Health probes', () => {
-    it('GET /health returns 200 without auth', async () => {
+    it('GET /health returns 200 without auth and includes X-Request-Id header', async () => {
       const res = await request(httpServer).get('/health').expect(200);
       expect(res.body).toEqual({ status: 'ok' });
+      expect(res.headers['x-request-id']).toBeDefined();
+    });
+
+    it('returns consistent error shape with requestId and timestamp on 401', async () => {
+      const res = await request(httpServer)
+        .post('/api/auth/logout-all')
+        .set('X-Request-Id', 'trace-test-123')
+        .expect(401);
+      expect(res.headers['x-request-id']).toBe('trace-test-123');
+      const body = res.body as Record<string, unknown>;
+      expect(body.statusCode).toBe(401);
+      expect(body.requestId).toBe('trace-test-123');
+      expect(typeof body.timestamp).toBe('string');
+      expect(typeof body.error).toBe('string');
     });
 
     it('GET /ready returns 200 when PostgreSQL testdb is reachable', async () => {
