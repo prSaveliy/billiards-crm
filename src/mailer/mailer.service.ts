@@ -3,12 +3,26 @@ import type { ConfigType } from '@nestjs/config';
 import nodemailer, { Transporter } from 'nodemailer';
 import { appConfig, mailerConfig } from '../config';
 
+export const SMTP_CONNECTION_TIMEOUT_MS = 5_000;
+export const SMTP_GREETING_TIMEOUT_MS = 5_000;
+export const SMTP_SOCKET_TIMEOUT_MS = 10_000;
+
+export function maskEmail(email: string): string {
+  const atIndex = email.indexOf('@');
+  if (atIndex <= 0) {
+    return '***';
+  }
+  const local = email.slice(0, atIndex);
+  const domain = email.slice(atIndex + 1);
+  return `${local[0]}***@${domain}`;
+}
+
 @Injectable()
 export class MailerService implements OnModuleDestroy {
   private readonly logger = new Logger(MailerService.name);
   private readonly transporter: Transporter;
   private readonly from: string;
-  private readonly appUrl: string;
+  private readonly frontendUrl: string;
 
   constructor(
     @Inject(mailerConfig.KEY)
@@ -17,12 +31,15 @@ export class MailerService implements OnModuleDestroy {
     app: ConfigType<typeof appConfig>,
   ) {
     this.from = smtp.from;
-    this.appUrl = app.appUrl;
+    this.frontendUrl = app.frontendUrl.replace(/\/+$/, '');
 
     this.transporter = nodemailer.createTransport({
       host: smtp.host,
       port: smtp.port,
       secure: smtp.port === 465,
+      connectionTimeout: SMTP_CONNECTION_TIMEOUT_MS,
+      greetingTimeout: SMTP_GREETING_TIMEOUT_MS,
+      socketTimeout: SMTP_SOCKET_TIMEOUT_MS,
       ...(smtp.user && smtp.pass
         ? { auth: { user: smtp.user, pass: smtp.pass } }
         : {}),
@@ -34,7 +51,7 @@ export class MailerService implements OnModuleDestroy {
   }
 
   async sendVerificationEmail(to: string, token: string): Promise<void> {
-    const verifyUrl = `${this.appUrl}/api/auth/verify-email?token=${encodeURIComponent(token)}`;
+    const verifyUrl = `${this.frontendUrl}/verify-email?token=${encodeURIComponent(token)}`;
     await this.sendMail(
       to,
       'Verify your Billiard CRM account',
@@ -43,10 +60,11 @@ export class MailerService implements OnModuleDestroy {
   }
 
   async sendPasswordResetEmail(to: string, token: string): Promise<void> {
+    const resetUrl = `${this.frontendUrl}/reset-password?token=${encodeURIComponent(token)}`;
     await this.sendMail(
       to,
       'Reset your Billiard CRM password',
-      `A password reset was requested for your account.\n\nUse this reset token:\n${token}\n\nThis token expires in 1 hour. If you did not request this, you can safely ignore this email.`,
+      `A password reset was requested for your account.\n\nUse this reset token:\n${token}\n\nOr open: ${resetUrl}\n\nThis token expires in 1 hour. If you did not request this, you can safely ignore this email.`,
     );
   }
 
@@ -84,6 +102,6 @@ export class MailerService implements OnModuleDestroy {
       subject,
       text,
     });
-    this.logger.log({ msg: 'Email dispatched', to, subject });
+    this.logger.log({ msg: 'Email dispatched', to: maskEmail(to), subject });
   }
 }

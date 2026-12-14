@@ -1,6 +1,7 @@
 process.env.NODE_ENV = 'test';
 process.env.PORT = process.env.PORT ?? '3001';
 process.env.APP_URL = process.env.APP_URL ?? 'http://localhost:3001';
+process.env.FRONTEND_URL = process.env.FRONTEND_URL ?? 'http://localhost:5173';
 process.env.DATABASE_URL =
   process.env.TEST_DATABASE_URL ??
   'postgresql://postgres:postgres@localhost:5432/testdb?schema=public';
