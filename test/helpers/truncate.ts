@@ -5,7 +5,7 @@ export async function truncateAllTables(prisma: PrismaService): Promise<void> {
     throw new Error('Refusing to truncate database: NODE_ENV is not "test"');
   }
 
-  await prisma.$executeRawUnsafe(`
+  await prisma.$executeRaw`
     TRUNCATE TABLE
       "match_participant",
       "match",
@@ -22,5 +22,5 @@ export async function truncateAllTables(prisma: PrismaService): Promise<void> {
       "auth_token",
       "users"
     RESTART IDENTITY CASCADE;
-  `);
+  `;
 }
