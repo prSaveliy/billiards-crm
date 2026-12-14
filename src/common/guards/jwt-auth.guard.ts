@@ -27,6 +27,8 @@ type RequestWithUser = Request & { user?: AuthenticatedUser };
 @Injectable()
 export class JwtAuthGuard implements CanActivate {
   private readonly accessSecret: string;
+  private readonly jwtIssuer: string;
+  private readonly jwtAudience: string;
 
   constructor(
     private readonly reflector: Reflector,
@@ -36,6 +38,8 @@ export class JwtAuthGuard implements CanActivate {
     private readonly prisma: PrismaService,
   ) {
     this.accessSecret = auth.accessSecret;
+    this.jwtIssuer = auth.issuer;
+    this.jwtAudience = auth.audience;
   }
 
   async canActivate(context: ExecutionContext): Promise<boolean> {
@@ -62,6 +66,9 @@ export class JwtAuthGuard implements CanActivate {
     try {
       payload = await this.jwtService.verifyAsync<AccessTokenPayload>(token, {
         secret: this.accessSecret,
+        algorithms: ['HS256'],
+        issuer: this.jwtIssuer,
+        audience: this.jwtAudience,
       });
     } catch {
       throw new UnauthorizedException('Invalid or expired access token');

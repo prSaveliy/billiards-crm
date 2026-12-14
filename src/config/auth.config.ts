@@ -1,11 +1,17 @@
 import { registerAs } from '@nestjs/config';
+import { getValidatedEnv } from './env.validation';
 
-export const authConfig = registerAs('auth', () => ({
-  accessSecret: process.env.JWT_ACCESS_SECRET ?? '',
-  refreshSecret: process.env.JWT_REFRESH_SECRET ?? '',
-  accessTtl: process.env.JWT_ACCESS_TTL ?? '15m',
-  refreshTtl: process.env.JWT_REFRESH_TTL ?? '7d',
-  refreshReuseGraceMs: Number(process.env.REFRESH_REUSE_GRACE_MS ?? 5000),
-  cookieSecure: process.env.COOKIE_SECURE === 'true',
-  bcryptRounds: Number(process.env.BCRYPT_ROUNDS ?? 12),
-}));
+export const authConfig = registerAs('auth', () => {
+  const env = getValidatedEnv();
+  return {
+    accessSecret: env.JWT_ACCESS_SECRET,
+    refreshSecret: env.JWT_REFRESH_SECRET,
+    accessTtl: env.JWT_ACCESS_TTL,
+    refreshTtl: env.JWT_REFRESH_TTL,
+    issuer: env.JWT_ISSUER,
+    audience: env.JWT_AUDIENCE,
+    refreshReuseGraceMs: env.REFRESH_REUSE_GRACE_MS,
+    cookieSecure: env.COOKIE_SECURE,
+    bcryptRounds: env.BCRYPT_ROUNDS,
+  };
+});

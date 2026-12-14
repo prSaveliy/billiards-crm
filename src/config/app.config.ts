@@ -1,13 +1,15 @@
 import { registerAs } from '@nestjs/config';
+import { getValidatedEnv } from './env.validation';
 
-export const appConfig = registerAs('app', () => ({
-  nodeEnv: (process.env.NODE_ENV ?? 'development') as
-    'development' | 'test' | 'production',
-  port: Number(process.env.PORT ?? 3000),
-  appUrl: process.env.APP_URL ?? 'http://localhost:3000',
-  frontendUrl: process.env.FRONTEND_URL ?? 'http://localhost:5173',
-  corsOrigins: (process.env.CORS_ORIGINS ?? 'http://localhost:5173')
-    .split(',')
-    .map(origin => origin.trim())
-    .filter(Boolean),
-}));
+export const appConfig = registerAs('app', () => {
+  const env = getValidatedEnv();
+  return {
+    nodeEnv: env.NODE_ENV,
+    port: env.PORT,
+    appUrl: env.APP_URL,
+    frontendUrl: env.FRONTEND_URL,
+    corsOrigins: env.CORS_ORIGINS.split(',')
+      .map(origin => origin.trim())
+      .filter(Boolean),
+  };
+});

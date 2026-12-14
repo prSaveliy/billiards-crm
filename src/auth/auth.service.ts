@@ -69,6 +69,8 @@ export class AuthService {
   private readonly refreshSecret: string;
   private readonly accessTtlMs: number;
   private readonly refreshTtlMs: number;
+  private readonly jwtIssuer: string;
+  private readonly jwtAudience: string;
   private readonly refreshReuseGraceMs: number;
   private readonly bcryptRounds: number;
   private readonly cookieSecure: boolean;
@@ -86,6 +88,8 @@ export class AuthService {
     this.refreshSecret = auth.refreshSecret;
     this.accessTtlMs = parseTtlToMs(auth.accessTtl);
     this.refreshTtlMs = parseTtlToMs(auth.refreshTtl);
+    this.jwtIssuer = auth.issuer;
+    this.jwtAudience = auth.audience;
     this.refreshReuseGraceMs = auth.refreshReuseGraceMs;
     this.bcryptRounds = auth.bcryptRounds;
     this.cookieSecure = auth.cookieSecure;
@@ -250,7 +254,12 @@ export class AuthService {
     try {
       payload = await this.jwtService.verifyAsync<RefreshTokenPayload>(
         rawRefreshToken,
-        { secret: this.refreshSecret },
+        {
+          secret: this.refreshSecret,
+          algorithms: ['HS256'],
+          issuer: this.jwtIssuer,
+          audience: this.jwtAudience,
+        },
       );
     } catch {
       throw new UnauthorizedException('Invalid or expired refresh token');
@@ -468,6 +477,9 @@ export class AuthService {
         {
           secret: this.accessSecret,
           expiresIn: accessExpiresInSec,
+          algorithm: 'HS256',
+          issuer: this.jwtIssuer,
+          audience: this.jwtAudience,
         },
       ),
       this.jwtService.signAsync(
@@ -479,6 +491,9 @@ export class AuthService {
         {
           secret: this.refreshSecret,
           expiresIn: refreshExpiresInSec,
+          algorithm: 'HS256',
+          issuer: this.jwtIssuer,
+          audience: this.jwtAudience,
         },
       ),
     ]);

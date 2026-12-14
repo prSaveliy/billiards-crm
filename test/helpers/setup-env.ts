@@ -14,6 +14,8 @@ process.env.JWT_REFRESH_SECRET =
   'test-refresh-secret-key-at-least-32-characters-long';
 process.env.JWT_ACCESS_TTL = process.env.JWT_ACCESS_TTL ?? '15m';
 process.env.JWT_REFRESH_TTL = process.env.JWT_REFRESH_TTL ?? '7d';
+process.env.JWT_ISSUER = process.env.JWT_ISSUER ?? 'billiard-crm-api';
+process.env.JWT_AUDIENCE = process.env.JWT_AUDIENCE ?? 'billiard-crm-client';
 process.env.REFRESH_REUSE_GRACE_MS =
   process.env.REFRESH_REUSE_GRACE_MS ?? '5000';
 process.env.COOKIE_SECURE = 'false';

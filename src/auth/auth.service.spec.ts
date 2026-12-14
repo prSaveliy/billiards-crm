@@ -108,6 +108,8 @@ describe('AuthService', () => {
       refreshSecret: 'test-refresh-secret-key-at-least-32-characters',
       accessTtl: '15m',
       refreshTtl: '7d',
+      issuer: 'billiard-crm-api',
+      audience: 'billiard-crm-client',
       refreshReuseGraceMs: 5000,
       bcryptRounds: 4,
       cookieSecure: false,

@@ -44,6 +44,8 @@ describe('JwtAuthGuard', () => {
       refreshSecret: 'test-refresh-secret-key-at-least-32-characters',
       accessTtl: '15m',
       refreshTtl: '7d',
+      issuer: 'billiard-crm-api',
+      audience: 'billiard-crm-client',
       refreshReuseGraceMs: 5000,
       cookieSecure: false,
       bcryptRounds: 4,
@@ -76,6 +78,13 @@ describe('JwtAuthGuard', () => {
     await expect(
       guard.canActivate(makeContext('Bearer valid.jwt')),
     ).resolves.toBe(true);
+    expect(jwtService.verifyAsync.mock.calls[0]?.[1]).toEqual(
+      expect.objectContaining({
+        algorithms: ['HS256'],
+        issuer: 'billiard-crm-api',
+        audience: 'billiard-crm-client',
+      }),
+    );
   });
 
   it('rejects with 401 when payload ver does not match user token_version', async () => {

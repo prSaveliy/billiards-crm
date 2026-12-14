@@ -1,5 +1,9 @@
 import { registerAs } from '@nestjs/config';
+import { getValidatedEnv } from './env.validation';
 
-export const redisConfig = registerAs('redis', () => ({
-  url: process.env.REDIS_URL ?? 'redis://localhost:6379',
-}));
+export const redisConfig = registerAs('redis', () => {
+  const env = getValidatedEnv();
+  return {
+    url: env.REDIS_URL,
+  };
+});
