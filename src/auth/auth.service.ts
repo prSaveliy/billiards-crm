@@ -265,7 +265,7 @@ export class AuthService {
     await this.prisma.$transaction(tx =>
       this.authRepository.rotateRefreshToken(
         storedToken.token_id,
-        user.user_id,
+        storedToken.session_id,
         this.sha256(refreshToken),
         refreshExpiresAt,
         tx,

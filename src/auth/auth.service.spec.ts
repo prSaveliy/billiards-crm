@@ -219,9 +219,10 @@ describe('AuthService', () => {
       });
       repo.findValidRefreshToken.mockResolvedValue({
         token_id: 'tok-1',
-        user_id: user.user_id,
+        session_id: 'sess-1',
         token_hash: 'hash',
         expires_at: new Date(Date.now() + 60_000),
+        revoked_at: null,
         created_at: new Date(),
       });
       repo.findActiveUserById.mockResolvedValue(user);

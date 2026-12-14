@@ -129,11 +129,15 @@ export class AuthRepository {
     expiresAt: Date,
     tx: Prisma.TransactionClient = this.prisma,
   ) {
-    return tx.refresh_token.create({
+    return tx.refresh_session.create({
       data: {
         user_id: userId,
-        token_hash: tokenHash,
-        expires_at: expiresAt,
+        refresh_token: {
+          create: {
+            token_hash: tokenHash,
+            expires_at: expiresAt,
+          },
+        },
       },
     });
   }
@@ -152,7 +156,7 @@ export class AuthRepository {
 
   async rotateRefreshToken(
     oldTokenId: string,
-    userId: string,
+    sessionId: string,
     newTokenHash: string,
     newExpiresAt: Date,
     tx: Prisma.TransactionClient = this.prisma,
@@ -162,7 +166,7 @@ export class AuthRepository {
     });
     await tx.refresh_token.create({
       data: {
-        user_id: userId,
+        session_id: sessionId,
         token_hash: newTokenHash,
         expires_at: newExpiresAt,
       },
@@ -183,10 +187,12 @@ export class AuthRepository {
     exceptTokenHash?: string,
     tx: Prisma.TransactionClient = this.prisma,
   ): Promise<void> {
-    await tx.refresh_token.deleteMany({
+    await tx.refresh_session.deleteMany({
       where: {
         user_id: userId,
-        ...(exceptTokenHash ? { token_hash: { not: exceptTokenHash } } : {}),
+        ...(exceptTokenHash
+          ? { refresh_token: { none: { token_hash: exceptTokenHash } } }
+          : {}),
       },
     });
   }
@@ -206,7 +212,7 @@ export class AuthRepository {
       where: { token_id: tokenId },
       data: { used_at: now },
     });
-    await tx.refresh_token.deleteMany({
+    await tx.refresh_session.deleteMany({
       where: { user_id: userId },
     });
   }
@@ -221,10 +227,12 @@ export class AuthRepository {
       where: { user_id: userId },
       data: { password_hash: newPasswordHash },
     });
-    await tx.refresh_token.deleteMany({
+    await tx.refresh_session.deleteMany({
       where: {
         user_id: userId,
-        ...(keepTokenHash ? { token_hash: { not: keepTokenHash } } : {}),
+        ...(keepTokenHash
+          ? { refresh_token: { none: { token_hash: keepTokenHash } } }
+          : {}),
       },
     });
   }

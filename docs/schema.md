@@ -1,6 +1,6 @@
 # Database Schema Documentation — Billiard CRM Backend
 
-This document describes the normalized PostgreSQL 18 relational schema for the **Billiard Tournament & Club CRM** backend, including the Entity-Relationship Diagram (ERD), all 14 tables, 12 enums, constraints, indexes, and architectural design decisions.
+This document describes the normalized PostgreSQL 18 relational schema for the **Billiard Tournament & Club CRM** backend, including the Entity-Relationship Diagram (ERD), all 15 tables, 12 enums, constraints, indexes, and architectural design decisions.
 
 ---
 
@@ -32,7 +32,7 @@ This document describes the normalized PostgreSQL 18 relational schema for the *
 
 ---
 
-## 3. Table Reference (14 Tables)
+## 3. Table Reference (15 Tables)
 
 ### Table: `users`
 **Purpose:** Stores registered accounts, credentials, roles, email verification state, and soft-delete status.
@@ -52,23 +52,41 @@ This document describes the normalized PostgreSQL 18 relational schema for the *
 | `deleted_at` | `TIMESTAMPTZ(6)` | `NULL` | Soft-delete timestamp (`NULL` = active) |
 
 - **Indexes:** Primary key on `user_id`; unique index `users_email_key` on `email`.
-- **Relationships:** 1:1 with `player`; 1:N with `refresh_token`, `auth_token`, and `tournament` (as director).
+- **Relationships:** 1:1 with `player`; 1:N with `refresh_session`, `auth_token`, and `tournament` (as director).
+
+---
+
+### Table: `refresh_session`
+**Purpose:** Represents a single login session (token family) owned by a user, enabling targeted session revocation and refresh-token reuse detection without affecting other devices.
+
+| Column | Type | Constraints | Description |
+|---|---|---|---|
+| `session_id` | `UUID` | `PRIMARY KEY`, `DEFAULT gen_random_uuid()` | UUIDv4 session identifier |
+| `user_id` | `UUID` | `NOT NULL`, `FK → users(user_id) ON DELETE CASCADE` | Session owner |
+| `created_at` | `TIMESTAMPTZ(6)` | `NOT NULL`, `DEFAULT CURRENT_TIMESTAMP` | Session creation timestamp |
+| `revoked_at` | `TIMESTAMPTZ(6)` | `NULL`, `CHECK (revoked_at IS NULL OR revoked_at >= created_at)` | Revocation timestamp (`NULL` = active) |
+
+- **Table CHECKs:** `chk_refresh_session_revoked_after_created` (`revoked_at IS NULL OR revoked_at >= created_at`).
+- **Indexes:** Primary key on `session_id`; `idx_refresh_session_user_id` on `user_id`.
+- **Relationships:** N:1 with `users`; 1:N with `refresh_token`.
 
 ---
 
 ### Table: `refresh_token`
-**Purpose:** Stores hashed stateful JWT refresh sessions for token rotation and revocation on logout/soft-delete/password reset.
+**Purpose:** Stores hashed stateful JWT refresh tokens belonging to a `refresh_session` for atomic token rotation and replay detection.
 
 | Column | Type | Constraints | Description |
 |---|---|---|---|
-| `token_id` | `UUID` | `PRIMARY KEY`, `DEFAULT gen_random_uuid()` | UUIDv4 session identifier |
-| `user_id` | `UUID` | `NOT NULL`, `FK → users(user_id) ON DELETE CASCADE` | Session owner |
+| `token_id` | `UUID` | `PRIMARY KEY`, `DEFAULT gen_random_uuid()` | UUIDv4 token identifier |
+| `session_id` | `UUID` | `NOT NULL`, `FK → refresh_session(session_id) ON DELETE CASCADE` | Parent login session |
 | `token_hash` | `VARCHAR(64)` | `UNIQUE`, `NOT NULL` | SHA-256 hex digest of refresh JWT |
-| `expires_at` | `TIMESTAMPTZ(6)` | `NOT NULL` | Session expiration timestamp |
+| `expires_at` | `TIMESTAMPTZ(6)` | `NOT NULL` | Token expiration timestamp |
+| `revoked_at` | `TIMESTAMPTZ(6)` | `NULL`, `CHECK (revoked_at IS NULL OR revoked_at >= created_at)` | Rotation/revocation timestamp (`NULL` = active) |
 | `created_at` | `TIMESTAMPTZ(6)` | `NOT NULL`, `DEFAULT CURRENT_TIMESTAMP` | Issuance timestamp |
 
-- **Indexes:** Unique index on `token_hash`; `idx_refresh_token_user_id` on `user_id`.
-- **Relationships:** N:1 with `users`.
+- **Table CHECKs:** `chk_refresh_token_revoked_after_created` (`revoked_at IS NULL OR revoked_at >= created_at`).
+- **Indexes:** Unique index on `token_hash`; `idx_refresh_token_session_id` on `session_id`.
+- **Relationships:** N:1 with `refresh_session`.
 
 ---
 
@@ -323,11 +341,12 @@ This document describes the normalized PostgreSQL 18 relational schema for the *
 - **2NF:** All non-key attributes in composite-PK join tables (`team_member.joined_at`, `tournament_sponsor.contribution_amount`, `tournament_sponsor.sponsored_at`) depend on the full composite key, not on a partial key.
 - **3NF:** No transitive dependencies exist:
   - User identity (`users`) is separated from competitive attributes (`player`) so non-playing directors/admins and player profiles remain decoupled.
+  - Refresh token families (`refresh_session`) are separated from individual rotated tokens (`refresh_token`), eliminating the transitive dependency `token_id → session_id → user_id` and allowing single-row session revocation.
   - Club address/city live strictly in `club`, referenced by `billiard_table` and `tournament`.
   - Match participants are normalized out of `match` into `match_participant`, supporting 2–4 sides cleanly and eliminating repeating `player1_id`/`player2_id`/`score1`/`score2` columns.
 
 ### 4.2 Hybrid UUIDv4 / UUIDv7 Key Strategy (PostgreSQL 18)
-- **UUIDv4 (`gen_random_uuid()`):** Used on privacy- and security-sensitive tables (`users`, `player`, `refresh_token`, `auth_token`) so public identifiers never leak creation timestamps or total user counts.
+- **UUIDv4 (`gen_random_uuid()`):** Used on privacy- and security-sensitive tables (`users`, `player`, `refresh_session`, `refresh_token`, `auth_token`) so public identifiers never leak creation timestamps or total user counts.
 - **UUIDv7 (`uuidv7()`):** Used on operational and high-write tables (`club`, `billiard_table`, `sponsor`, `team`, `tournament`, `tournament_registration`, `match`, `match_participant`). Because UUIDv7 prefixes a 48-bit millisecond timestamp, B-tree inserts stay monotonically ordered—preventing random page splits and index bloat while remaining globally unique and non-enumerable.
 - **Composite PKs:** `team_member` and `tournament_sponsor` use natural composite primary keys `(team_id, player_id)` and `(tournament_id, sponsor_id)`, avoiding an unnecessary surrogate column.
 
@@ -344,5 +363,5 @@ To support all 4 billiard handicap scenarios—(1) frames handicap (`3 vs 2`), (
 - **Soft delete vs Hard delete:** `users.deleted_at` preserves historical match/tournament integrity for analytics (`ON DELETE RESTRICT` on `match_participant.player_id` and `tournament_registration.player_id`), while unpaid `PENDING` registrations and `SCHEDULED` matches support clean hard deletion (`ON DELETE CASCADE` to `match_participant`).
 
 ### 4.5 Indexing Strategy
-- **Foreign keys:** PostgreSQL does not auto-index FK columns; explicit B-tree indexes are created on all high-cardinality FK columns that are not already the leading column of a PK or `UNIQUE` constraint (`tournament.club_id`, `tournament.director_id`, `match.tournament_id`, `match.table_id`, `tournament_registration.player_id/team_id`, `match_participant.player_id/team_id`, `team.captain_id`, `team_member.player_id`, `tournament_sponsor.sponsor_id`, `refresh_token.user_id`, `auth_token.(user_id, type)`) to accelerate `JOIN`s, `ON DELETE` checks, and analytical queries. Standalone indexes on leading composite-key columns (`tournament_registration.tournament_id`, `team_member.team_id`, `tournament_sponsor.tournament_id`, `match_participant.match_id`, `billiard_table.club_id`) are intentionally omitted to avoid redundant write/memory overhead.
+- **Foreign keys:** PostgreSQL does not auto-index FK columns; explicit B-tree indexes are created on all high-cardinality FK columns that are not already the leading column of a PK or `UNIQUE` constraint (`tournament.club_id`, `tournament.director_id`, `match.tournament_id`, `match.table_id`, `tournament_registration.player_id/team_id`, `match_participant.player_id/team_id`, `team.captain_id`, `team_member.player_id`, `tournament_sponsor.sponsor_id`, `refresh_session.user_id`, `refresh_token.session_id`, `auth_token.(user_id, type)`) to accelerate `JOIN`s, `ON DELETE` checks, and analytical queries. Standalone indexes on leading composite-key columns (`tournament_registration.tournament_id`, `team_member.team_id`, `tournament_sponsor.tournament_id`, `match_participant.match_id`, `billiard_table.club_id`) are intentionally omitted to avoid redundant write/memory overhead.
 - **Composite unique indexes:** `(club_id, table_number)`, `(tournament_id, player_id)`, `(tournament_id, team_id)`, `(tournament_id, seed_number)`, and `(match_id, side/player_id/team_id)` simultaneously enforce business invariants and serve lookup queries.

@@ -19,6 +19,7 @@ export async function truncateAllTables(prisma: PrismaService): Promise<void> {
       "team",
       "player",
       "refresh_token",
+      "refresh_session",
       "auth_token",
       "users"
     RESTART IDENTITY CASCADE;

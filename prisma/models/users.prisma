@@ -12,6 +12,6 @@ model users {
   deleted_at        DateTime?       @db.Timestamptz(6)
   player            player?
   tournament        tournament[]
-  refresh_token     refresh_token[]
+  refresh_session   refresh_session[]
   auth_token        auth_token[]
 }

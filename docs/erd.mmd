@@ -1,6 +1,7 @@
 erDiagram
     users ||--o| player : "has profile"
-    users ||--o{ refresh_token : "holds sessions"
+    users ||--o{ refresh_session : "holds sessions"
+    refresh_session ||--o{ refresh_token : "rotates tokens"
     users ||--o{ auth_token : "has verification or reset"
     users ||--o{ tournament : "directs"
 
@@ -39,11 +40,19 @@ erDiagram
         timestamptz deleted_at
     }
 
+    refresh_session {
+        uuid session_id PK "UUIDv4"
+        uuid user_id FK
+        timestamptz created_at
+        timestamptz revoked_at
+    }
+
     refresh_token {
         uuid token_id PK "UUIDv4"
-        uuid user_id FK
+        uuid session_id FK
         varchar token_hash UK
         timestamptz expires_at
+        timestamptz revoked_at
         timestamptz created_at
     }
 
