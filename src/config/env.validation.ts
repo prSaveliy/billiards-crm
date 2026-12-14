@@ -27,6 +27,7 @@ const baseEnvSchema = z.object({
     .max(60_000)
     .default(5000),
   COOKIE_SECURE: z.enum(['true', 'false']).optional(),
+  TOKEN_CLEANUP_ENABLED: z.enum(['true', 'false']).optional(),
   BCRYPT_ROUNDS: z.coerce.number().int().min(4).max(15).default(12),
   SMTP_HOST: z.string().default('localhost'),
   SMTP_PORT: z.coerce.number().int().positive().default(1025),
@@ -42,6 +43,10 @@ const envSchema = baseEnvSchema
       data.COOKIE_SECURE !== undefined
         ? data.COOKIE_SECURE === 'true'
         : data.NODE_ENV === 'production',
+    TOKEN_CLEANUP_ENABLED:
+      data.TOKEN_CLEANUP_ENABLED !== undefined
+        ? data.TOKEN_CLEANUP_ENABLED === 'true'
+        : data.NODE_ENV !== 'test',
   }))
   .superRefine((data, ctx) => {
     if (data.NODE_ENV !== 'production') {

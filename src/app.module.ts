@@ -14,6 +14,7 @@ import { validateEnv } from './config/env.validation';
 import { HealthModule } from './health/health.module';
 import { MailerModule } from './mailer/mailer.module';
 import { PrismaModule } from './prisma/prisma.module';
+import { TokenCleanupModule } from './token-cleanup/token-cleanup.module';
 
 const isTestEnv = process.env.NODE_ENV === 'test';
 
@@ -93,6 +94,7 @@ const isTestEnv = process.env.NODE_ENV === 'test';
     MailerModule,
     AuthModule,
     HealthModule,
+    TokenCleanupModule,
   ],
   providers: [
     ThrottlerGuard,

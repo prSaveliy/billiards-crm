@@ -9,4 +9,5 @@ model auth_token {
   users      users           @relation(fields: [user_id], references: [user_id], onDelete: Cascade, onUpdate: NoAction)
 
   @@index([user_id, type], map: "idx_auth_token_user_type")
+  @@index([expires_at], map: "idx_auth_token_expires_at")
 }

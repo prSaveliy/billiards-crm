@@ -8,4 +8,5 @@ model refresh_token {
   refresh_session refresh_session @relation(fields: [session_id], references: [session_id], onDelete: Cascade, onUpdate: NoAction)
 
   @@index([session_id], map: "idx_refresh_token_session_id")
+  @@index([expires_at], map: "idx_refresh_token_expires_at")
 }

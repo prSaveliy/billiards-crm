@@ -12,6 +12,7 @@ export const authConfig = registerAs('auth', () => {
     audience: env.JWT_AUDIENCE,
     refreshReuseGraceMs: env.REFRESH_REUSE_GRACE_MS,
     cookieSecure: env.COOKIE_SECURE,
+    tokenCleanupEnabled: env.TOKEN_CLEANUP_ENABLED,
     bcryptRounds: env.BCRYPT_ROUNDS,
   };
 });

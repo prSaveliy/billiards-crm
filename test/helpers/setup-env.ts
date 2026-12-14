@@ -19,6 +19,7 @@ process.env.JWT_AUDIENCE = process.env.JWT_AUDIENCE ?? 'billiard-crm-client';
 process.env.REFRESH_REUSE_GRACE_MS =
   process.env.REFRESH_REUSE_GRACE_MS ?? '5000';
 process.env.COOKIE_SECURE = 'false';
+process.env.TOKEN_CLEANUP_ENABLED = 'false';
 process.env.BCRYPT_ROUNDS = '4';
 process.env.SMTP_HOST = process.env.SMTP_HOST ?? 'localhost';
 process.env.SMTP_PORT = process.env.SMTP_PORT ?? '1025';

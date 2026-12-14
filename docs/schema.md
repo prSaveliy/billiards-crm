@@ -86,7 +86,7 @@ This document describes the normalized PostgreSQL 18 relational schema for the *
 | `created_at` | `TIMESTAMPTZ(6)` | `NOT NULL`, `DEFAULT CURRENT_TIMESTAMP` | Issuance timestamp |
 
 - **Table CHECKs:** `chk_refresh_token_revoked_after_created` (`revoked_at IS NULL OR revoked_at >= created_at`).
-- **Indexes:** Unique index on `token_hash`; `idx_refresh_token_session_id` on `session_id`.
+- **Indexes:** Unique index on `token_hash`; `idx_refresh_token_session_id` on `session_id`; `idx_refresh_token_expires_at` on `expires_at`.
 - **Relationships:** N:1 with `refresh_session`.
 
 ---
@@ -104,7 +104,7 @@ This document describes the normalized PostgreSQL 18 relational schema for the *
 | `used_at` | `TIMESTAMPTZ(6)` | `NULL` | Consumption timestamp (`NULL` = unused) |
 | `created_at` | `TIMESTAMPTZ(6)` | `NOT NULL`, `DEFAULT CURRENT_TIMESTAMP` | Issuance timestamp |
 
-- **Indexes:** Unique index on `token_hash`; `idx_auth_token_user_type` on `(user_id, type)`.
+- **Indexes:** Unique index on `token_hash`; `idx_auth_token_user_type` on `(user_id, type)`; `idx_auth_token_expires_at` on `expires_at`.
 - **Relationships:** N:1 with `users`.
 
 ---

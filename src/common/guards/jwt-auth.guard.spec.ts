@@ -48,6 +48,7 @@ describe('JwtAuthGuard', () => {
       audience: 'billiard-crm-client',
       refreshReuseGraceMs: 5000,
       cookieSecure: false,
+      tokenCleanupEnabled: false,
       bcryptRounds: 4,
     };
 

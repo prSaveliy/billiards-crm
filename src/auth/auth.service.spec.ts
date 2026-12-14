@@ -113,6 +113,7 @@ describe('AuthService', () => {
       refreshReuseGraceMs: 5000,
       bcryptRounds: 4,
       cookieSecure: false,
+      tokenCleanupEnabled: false,
     };
 
     service = new AuthService(
