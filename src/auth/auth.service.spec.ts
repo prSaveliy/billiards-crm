@@ -26,6 +26,7 @@ const makeUser = (overrides: Partial<UserWithPlayer> = {}): UserWithPlayer => ({
   password_hash: bcrypt.hashSync('StrongPass123!', 4),
   date_of_birth: new Date('1990-05-15'),
   role: user_role.PLAYER,
+  token_version: 0,
   email_verified_at: new Date('2026-01-01T00:00:00Z'),
   created_at: new Date('2026-01-01T00:00:00Z'),
   updated_at: new Date('2026-01-01T00:00:00Z'),
@@ -78,6 +79,9 @@ describe('AuthService', () => {
       revokeSession: jest.fn().mockResolvedValue(undefined),
       revokeSessionByTokenHash: jest.fn().mockResolvedValue(undefined),
       revokeAllSessionsForUser: jest.fn().mockResolvedValue(undefined),
+      revokeAllSessionsAndBumpTokenVersion: jest
+        .fn()
+        .mockResolvedValue(undefined),
       resetPasswordAndClearSessions: jest.fn().mockResolvedValue(true),
       updatePasswordAndClearOtherSessions: jest.fn(),
     } as unknown as jest.Mocked<AuthRepository>;
@@ -255,6 +259,13 @@ describe('AuthService', () => {
 
       expect(result.response.accessToken).toBe('access.jwt.token');
       expect(result.refreshToken).toBe('refresh.jwt.token');
+      expect(jwtService.signAsync.mock.calls[0]?.[0]).toEqual(
+        expect.objectContaining({
+          sub: user.user_id,
+          ver: user.token_version,
+          type: 'access',
+        }),
+      );
       expect(repo.rotateRefreshToken.mock.calls).toHaveLength(1);
     });
 

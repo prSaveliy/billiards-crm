@@ -18,6 +18,7 @@ interface AccessTokenPayload {
   sub: string;
   email: string;
   role: string;
+  ver: number;
   type: string;
 }
 
@@ -79,6 +80,7 @@ export class JwtAuthGuard implements CanActivate {
         user_id: true,
         email: true,
         role: true,
+        token_version: true,
         player: {
           select: { player_id: true },
         },
@@ -87,6 +89,10 @@ export class JwtAuthGuard implements CanActivate {
 
     if (!user) {
       throw new UnauthorizedException('Account is inactive or does not exist');
+    }
+
+    if (payload.ver !== user.token_version) {
+      throw new UnauthorizedException('Access token has been revoked');
     }
 
     request.user = {

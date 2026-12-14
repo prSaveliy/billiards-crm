@@ -382,6 +382,12 @@ describe('Auth, RBAC & Health Integration Tests (testdb)', () => {
       expect(
         await ctx.prisma.refresh_session.count({ where: { revoked_at: null } }),
       ).toBe(0);
+
+      // Existing access token is immediately rejected (token_version bumped)
+      await request(httpServer)
+        .post('/api/auth/logout-all')
+        .set('Authorization', `Bearer ${accessToken}`)
+        .expect(401);
     });
   });
 
@@ -393,6 +399,8 @@ describe('Auth, RBAC & Health Integration Tests (testdb)', () => {
         .post('/api/auth/login')
         .send({ email: 'reset@club.local', password: 'StrongPass123!' })
         .expect(200);
+      const oldAccessToken = (loginRes.body as { accessToken: string })
+        .accessToken;
       const oldCookie = extractCookie(loginRes.headers['set-cookie']);
 
       await request(httpServer)
@@ -408,10 +416,14 @@ describe('Auth, RBAC & Health Integration Tests (testdb)', () => {
         .send({ token: resetEmail!.token, newPassword: 'BrandNewPassword1!' })
         .expect(200);
 
-      // All sessions revoked
+      // All sessions and access tokens revoked immediately
       expect(
         await ctx.prisma.refresh_session.count({ where: { revoked_at: null } }),
       ).toBe(0);
+      await request(httpServer)
+        .post('/api/auth/logout-all')
+        .set('Authorization', `Bearer ${oldAccessToken}`)
+        .expect(401);
       await request(httpServer)
         .post('/api/auth/refresh')
         .set('Cookie', oldCookie)
@@ -467,7 +479,11 @@ describe('Auth, RBAC & Health Integration Tests (testdb)', () => {
         })
         .expect(200);
 
-      // Session 2 revoked, session 1 still valid
+      // Old access tokens are invalidated immediately; session 2 revoked; session 1 can still refresh
+      await request(httpServer)
+        .post('/api/auth/logout-all')
+        .set('Authorization', `Bearer ${accessToken1}`)
+        .expect(401);
       await request(httpServer)
         .post('/api/auth/refresh')
         .set('Cookie', cookie2)

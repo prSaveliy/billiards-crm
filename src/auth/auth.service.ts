@@ -342,7 +342,9 @@ export class AuthService {
   }
 
   async logoutAll(userId: string): Promise<MessageResponseDto> {
-    await this.authRepository.revokeAllSessionsForUser(userId);
+    await this.prisma.$transaction(tx =>
+      this.authRepository.revokeAllSessionsAndBumpTokenVersion(userId, tx),
+    );
     return { message: 'Logged out from all sessions.' };
   }
 
@@ -460,6 +462,7 @@ export class AuthService {
           sub: user.user_id,
           email: user.email,
           role: user.role,
+          ver: user.token_version,
           type: 'access',
         },
         {

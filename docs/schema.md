@@ -46,6 +46,7 @@ This document describes the normalized PostgreSQL 18 relational schema for the *
 | `password_hash` | `VARCHAR(255)` | `NOT NULL` | Salted bcrypt/scrypt password hash |
 | `date_of_birth` | `DATE` | `NOT NULL`, `CHECK (chk_user_dob)` | Birth date (`1900-01-01` to `CURRENT_DATE`) |
 | `role` | `user_role` | `NOT NULL`, `DEFAULT 'PLAYER'` | RBAC role (`PLAYER`, `DIRECTOR`, `ADMIN`) |
+| `token_version` | `INTEGER` | `NOT NULL`, `DEFAULT 0`, `CHECK (token_version >= 0)` | Access-JWT invalidation counter bumped on password/session resets |
 | `email_verified_at` | `TIMESTAMPTZ(6)` | `NULL` | Timestamp when email was confirmed |
 | `created_at` | `TIMESTAMPTZ(6)` | `NOT NULL`, `DEFAULT CURRENT_TIMESTAMP` | Account creation timestamp |
 | `updated_at` | `TIMESTAMPTZ(6)` | `NOT NULL` | Last update timestamp |

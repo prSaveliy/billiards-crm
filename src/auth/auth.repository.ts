@@ -245,6 +245,17 @@ export class AuthRepository {
     });
   }
 
+  async revokeAllSessionsAndBumpTokenVersion(
+    userId: string,
+    tx: Prisma.TransactionClient = this.prisma,
+  ): Promise<void> {
+    await tx.users.update({
+      where: { user_id: userId },
+      data: { token_version: { increment: 1 } },
+    });
+    await this.revokeAllSessionsForUser(userId, undefined, tx);
+  }
+
   async resetPasswordAndClearSessions(
     userId: string,
     tokenId: string,
@@ -259,7 +270,10 @@ export class AuthRepository {
 
     await tx.users.update({
       where: { user_id: userId },
-      data: { password_hash: newPasswordHash },
+      data: {
+        password_hash: newPasswordHash,
+        token_version: { increment: 1 },
+      },
     });
     await this.revokeAllSessionsForUser(userId, undefined, tx);
     return true;
@@ -273,7 +287,10 @@ export class AuthRepository {
   ): Promise<void> {
     await tx.users.update({
       where: { user_id: userId },
-      data: { password_hash: newPasswordHash },
+      data: {
+        password_hash: newPasswordHash,
+        token_version: { increment: 1 },
+      },
     });
     await this.revokeAllSessionsForUser(userId, keepTokenHash, tx);
   }
