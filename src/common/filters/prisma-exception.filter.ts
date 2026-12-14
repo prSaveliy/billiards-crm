@@ -56,16 +56,19 @@ export class PrismaExceptionFilter implements ExceptionFilter {
         }
         break;
       }
-      default: {
-        this.logger.error(
-          {
-            msg: 'Unhandled Prisma error',
-            code: exception.code,
-            meta: exception.meta,
-          },
-          exception.stack,
-        );
-      }
+      default:
+        break;
+    }
+
+    if (statusCode === HttpStatus.INTERNAL_SERVER_ERROR) {
+      this.logger.error(
+        {
+          msg: 'Unhandled Prisma error',
+          code: exception.code,
+          meta: exception.meta,
+        },
+        exception.stack,
+      );
     }
 
     response.status(statusCode).json({
