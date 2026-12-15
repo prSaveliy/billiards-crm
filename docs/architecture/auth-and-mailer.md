@@ -59,6 +59,18 @@
 - **Tests (`NODE_ENV=test`):** `EmailQueueService` is overridden with `InMemoryMailerSpy` and BullMQ connections are skipped so `test:e2e` runs fast and Redis-free.
 - **Dispatch rule:** Never enqueue/send emails inside a `prisma.$transaction(...)` — always dispatch **after** the transaction commits.
 
+### Future Integration Contracts (Upcoming Domain Modules)
+When implementing the `tournaments` / payments module, wire the following email-deduplication safeguards:
+
+1. **Payment Confirmation Webhook (`tournaments` / payments module — high priority):**
+   - Payment gateways deliver webhooks at-least-once; duplicate `"Payment confirmed"` receipts cause users to believe they were double-charged.
+   - Verify webhook signature, then guard the DB transition atomically (`UPDATE tournament_registration SET payment_status = 'PAID' WHERE tournament_registration_id = $1 AND payment_status = 'PENDING'`, plus a `UNIQUE` `provider_event_id` record where applicable).
+   - Enqueue `payment-confirmation` **only** when `count === 1`, and still return `200 OK` on `count === 0` so the gateway stops retrying.
+   - Pass BullMQ Throttle-mode deduplication on `EmailQueueService`: `deduplication: { id: "payment-confirmation:<regId>:<status>", ttl: 24 * 60 * 60 * 1000 }` as a queue-layer safety net (preserved even with `removeOnComplete: true`).
+2. **Tournament Registration Email (`POST /api/tournaments/:id/registrations`):**
+   - Duplicate HTTP `POST`s are blocked by PostgreSQL `UNIQUE (tournament_id, player_id)` / `UNIQUE (tournament_id, team_id)` (`409 Conflict`).
+   - Pass BullMQ `deduplication: { id: "tournament-registration:<regId>", ttl: 24 * 60 * 60 * 1000 }` to prevent duplicate enqueues on producer/Redis retries.
+
 ---
 
 ## 5. RBAC & Ownership Matrix
