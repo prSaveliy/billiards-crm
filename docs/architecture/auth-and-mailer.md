@@ -71,6 +71,10 @@ When implementing the `tournaments` / payments module, wire the following email-
    - Duplicate HTTP `POST`s are blocked by PostgreSQL `UNIQUE (tournament_id, player_id)` / `UNIQUE (tournament_id, team_id)` (`409 Conflict`).
    - Pass BullMQ `deduplication: { id: "tournament-registration:<regId>", ttl: 24 * 60 * 60 * 1000 }` to prevent duplicate enqueues on producer/Redis retries.
 
+> [!NOTE]
+> **Potential production migration to an HTTP Email API (e.g., Resend):**
+> `nodemailer` over SMTP works well for local development (Mailpit) and coursework, but SMTP has no delivery-level idempotency: if `EmailProcessor` crashes or times out *after* the SMTP server accepts a message and *before* BullMQ marks the job complete, BullMQ retries the same job and sends a duplicate email (BullMQ `deduplication.id` only guards against duplicate *enqueues*, not retries of an existing job). Migrating production delivery to an HTTP email API such as **Resend** would allow passing an `Idempotency-Key` header (e.g., `payment-confirmation:<regId>:<status>`) so the provider deduplicates worker retries end-to-end—particularly valuable for payment receipts—while also avoiding outbound SMTP port/connection issues and adding delivery/bounce webhooks. Because `EmailProcessor` isolates transport calls behind `MailerService`, this swap would only touch `MailerService` while keeping Mailpit for local dev.
+
 ---
 
 ## 5. RBAC & Ownership Matrix
