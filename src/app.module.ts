@@ -7,6 +7,7 @@ import { ThrottlerGuard, ThrottlerModule } from '@nestjs/throttler';
 import { LoggerModule } from 'nestjs-pino';
 import * as crypto from 'node:crypto';
 import { AuthModule } from './auth/auth.module';
+import { ClubsModule } from './clubs/clubs.module';
 import { JwtAuthGuard } from './common/guards/jwt-auth.guard';
 import { RolesGuard } from './common/guards/roles.guard';
 import { RedisThrottlerStorage } from './common/throttler/redis-throttler.storage';
@@ -111,6 +112,7 @@ const isTestEnv = process.env.NODE_ENV === 'test';
     UsersModule,
     PlayersModule,
     TeamsModule,
+    ClubsModule,
     HealthModule,
     TokenCleanupModule,
   ],
