@@ -17,6 +17,8 @@ export const tournamentRegistrationSelect = {
   team_id: true,
   seed_number: true,
   payment_status: true,
+  hold_expires_at: true,
+  hold_generation: true,
   final_placement: true,
   prize_won: true,
   registered_at: true,
@@ -127,6 +129,7 @@ export interface LockedTournamentRow {
   entry_fee: Prisma.Decimal;
   registration_deadline: Date;
   director_id: string;
+  db_now: Date;
 }
 
 export interface TournamentOwnershipInfo {
@@ -288,7 +291,8 @@ export class TournamentsRepository {
         max_participants,
         entry_fee,
         registration_deadline,
-        director_id
+        director_id,
+        NOW() AS db_now
       FROM tournament
       WHERE tournament_id = ${tournamentId}::uuid
       FOR NO KEY UPDATE
@@ -296,12 +300,34 @@ export class TournamentsRepository {
     return rows[0] ?? null;
   }
 
-  countRegistrations(
+  async countActiveRegistrations(
     tournamentId: string,
     tx: Prisma.TransactionClient,
   ): Promise<number> {
-    return tx.tournament_registration.count({
-      where: { tournament_id: tournamentId },
+    const rows = await tx.$queryRaw<Array<{ active_count: number }>>(Prisma.sql`
+      SELECT COUNT(*)::int AS active_count
+      FROM tournament_registration
+      WHERE tournament_id = ${tournamentId}::uuid
+        AND (
+          payment_status IN ('PAID', 'WAIVED')
+          OR (payment_status = 'PENDING' AND hold_expires_at > NOW())
+        )
+    `);
+    return rows[0]?.active_count ?? 0;
+  }
+
+  findExistingRegistrationForEntrant(
+    tournamentId: string,
+    playerId: string | null,
+    teamId: string | null,
+    tx: Prisma.TransactionClient,
+  ): Promise<TournamentRegistrationRow | null> {
+    return tx.tournament_registration.findFirst({
+      where: {
+        tournament_id: tournamentId,
+        ...(playerId !== null ? { player_id: playerId } : { team_id: teamId }),
+      },
+      select: tournamentRegistrationSelect,
     });
   }
 
@@ -311,11 +337,29 @@ export class TournamentsRepository {
       player_id: string | null;
       team_id: string | null;
       payment_status: payment_status;
+      hold_expires_at?: Date | null;
+      hold_generation?: number;
     },
     tx: Prisma.TransactionClient,
   ): Promise<TournamentRegistrationRow> {
     return tx.tournament_registration.create({
       data,
+      select: tournamentRegistrationSelect,
+    });
+  }
+
+  reopenRegistrationHold(
+    registrationId: string,
+    holdExpiresAt: Date,
+    tx: Prisma.TransactionClient,
+  ): Promise<TournamentRegistrationRow> {
+    return tx.tournament_registration.update({
+      where: { tournament_registration_id: registrationId },
+      data: {
+        payment_status: payment_status.PENDING,
+        hold_generation: { increment: 1 },
+        hold_expires_at: holdExpiresAt,
+      },
       select: tournamentRegistrationSelect,
     });
   }

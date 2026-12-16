@@ -365,15 +365,19 @@ describe('Tournaments & Registrations Integration Tests (testdb)', () => {
       .set('Authorization', `Bearer ${p1.accessToken}`)
       .expect(400);
 
-    // Can hard-delete a PENDING registration -> 204
+    // Cancelling a PENDING registration with an existing payment_attempt expires its hold while preserving the audit row -> 204
     await request(httpServer)
       .delete(`/api/tournaments/${paidId}/registrations/${reg2Id}`)
       .set('Authorization', `Bearer ${p2.accessToken}`)
       .expect(204);
 
-    const remaining = await ctx.prisma.tournament_registration.count({
-      where: { tournament_id: paidId },
-    });
-    expect(remaining).toBe(1);
+    const cancelledReg2 =
+      await ctx.prisma.tournament_registration.findUniqueOrThrow({
+        where: { tournament_registration_id: reg2Id },
+      });
+    expect(cancelledReg2.hold_expires_at).not.toBeNull();
+    expect(cancelledReg2.hold_expires_at!.getTime()).toBeLessThanOrEqual(
+      Date.now(),
+    );
   });
 });

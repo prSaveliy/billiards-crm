@@ -18,6 +18,8 @@ import {
 } from '../common/dto/pagination.dto';
 import type { AuthenticatedUser } from '../common/types/authenticated-user.type';
 import { EmailQueueService } from '../mailer/email-queue.service';
+import { RetryPaymentResponseDto } from '../payments/dto/payment-response.dto';
+import { PaymentsService } from '../payments/payments.service';
 import { PlayersRepository } from '../players/players.repository';
 import { PrismaService } from '../prisma/prisma.service';
 import { TeamsRepository } from '../teams/teams.repository';
@@ -66,6 +68,7 @@ export class TournamentsService {
     private readonly playersRepository: PlayersRepository,
     private readonly teamsRepository: TeamsRepository,
     private readonly emailQueueService: EmailQueueService,
+    private readonly paymentsService: PaymentsService,
     private readonly prisma: PrismaService,
   ) {}
 
@@ -307,107 +310,223 @@ export class TournamentsService {
       );
     }
 
-    const { registration, tournamentName, recipientEmail } =
-      await this.prisma.$transaction(async tx => {
-        const locked =
-          await this.tournamentsRepository.lockTournamentForRegistration(
+    const txResult = await this.prisma.$transaction(async tx => {
+      const locked =
+        await this.tournamentsRepository.lockTournamentForRegistration(
+          tournamentId,
+          tx,
+        );
+      if (!locked) {
+        throw new NotFoundException('Tournament not found');
+      }
+
+      const isAdminOrOwnerDirector =
+        actor.role === user_role.ADMIN ||
+        (actor.role === user_role.DIRECTOR &&
+          locked.director_id === actor.userId);
+
+      if (targetPlayerId) {
+        if (!isAdminOrOwnerDirector && actor.playerId !== targetPlayerId) {
+          throw new ForbiddenException(
+            'Players can only register themselves for a tournament',
+          );
+        }
+        const player = await this.playersRepository.findActiveById(
+          targetPlayerId,
+          tx,
+        );
+        if (!player) {
+          throw new NotFoundException('Player not found');
+        }
+      } else if (targetTeamId) {
+        const team = await this.teamsRepository.findByIdWithMembers(
+          targetTeamId,
+          tx,
+        );
+        if (!team) {
+          throw new NotFoundException('Team not found');
+        }
+        if (
+          !isAdminOrOwnerDirector &&
+          (actor.playerId === null || team.captain_id !== actor.playerId)
+        ) {
+          throw new ForbiddenException(
+            'Only the team captain, tournament director, or admin can register a team',
+          );
+        }
+      }
+
+      if (locked.tournament_status !== tournament_status.REGISTRATION_OPEN) {
+        throw new BadRequestException(
+          'Tournament is not open for registration',
+        );
+      }
+
+      if (locked.db_now.getTime() > locked.registration_deadline.getTime()) {
+        throw new ForbiddenException('Registration deadline has passed');
+      }
+
+      const isPaidTournament = Number(locked.entry_fee) > 0;
+      const existing =
+        await this.tournamentsRepository.findExistingRegistrationForEntrant(
+          tournamentId,
+          targetPlayerId,
+          targetTeamId,
+          tx,
+        );
+
+      if (existing) {
+        if (
+          existing.payment_status === payment_status.PAID ||
+          existing.payment_status === payment_status.WAIVED
+        ) {
+          throw new ConflictException(
+            'Entrant is already registered for this tournament',
+          );
+        }
+
+        const hasActiveHold =
+          existing.payment_status === payment_status.PENDING &&
+          existing.hold_expires_at !== null &&
+          existing.hold_expires_at.getTime() > locked.db_now.getTime();
+
+        if (hasActiveHold && isPaidTournament) {
+          const email =
+            existing.player?.users.email ??
+            existing.team?.player.users.email ??
+            null;
+          return {
+            mode: 'reuse' as const,
+            registration: existing,
+            tournamentName: locked.tournament_name,
+            entryFee: locked.entry_fee.toFixed(2),
+            registrationDeadline: locked.registration_deadline,
+            isPaidTournament,
+            recipientEmail: email,
+          };
+        }
+
+        const activeCount =
+          await this.tournamentsRepository.countActiveRegistrations(
             tournamentId,
             tx,
           );
-        if (!locked) {
-          throw new NotFoundException('Tournament not found');
-        }
-
-        const isAdminOrOwnerDirector =
-          actor.role === user_role.ADMIN ||
-          (actor.role === user_role.DIRECTOR &&
-            locked.director_id === actor.userId);
-
-        if (targetPlayerId) {
-          if (!isAdminOrOwnerDirector && actor.playerId !== targetPlayerId) {
-            throw new ForbiddenException(
-              'Players can only register themselves for a tournament',
-            );
-          }
-          const player = await this.playersRepository.findActiveById(
-            targetPlayerId,
-            tx,
-          );
-          if (!player) {
-            throw new NotFoundException('Player not found');
-          }
-        } else if (targetTeamId) {
-          const team = await this.teamsRepository.findByIdWithMembers(
-            targetTeamId,
-            tx,
-          );
-          if (!team) {
-            throw new NotFoundException('Team not found');
-          }
-          if (
-            !isAdminOrOwnerDirector &&
-            (actor.playerId === null || team.captain_id !== actor.playerId)
-          ) {
-            throw new ForbiddenException(
-              'Only the team captain, tournament director, or admin can register a team',
-            );
-          }
-        }
-
-        if (locked.tournament_status !== tournament_status.REGISTRATION_OPEN) {
-          throw new BadRequestException(
-            'Tournament is not open for registration',
-          );
-        }
-
-        if (new Date() > locked.registration_deadline) {
-          throw new ForbiddenException('Registration deadline has passed');
-        }
-
-        const currentCount =
-          await this.tournamentsRepository.countRegistrations(tournamentId, tx);
-        if (currentCount >= locked.max_participants) {
+        if (activeCount >= locked.max_participants) {
           throw new ConflictException(
             'Tournament has reached max participants',
           );
         }
 
-        const initialStatus =
-          Number(locked.entry_fee) === 0
-            ? payment_status.PAID
-            : payment_status.PENDING;
-
-        const created = await this.tournamentsRepository.createRegistration(
-          {
-            tournament_id: tournamentId,
-            player_id: targetPlayerId,
-            team_id: targetTeamId,
-            payment_status: initialStatus,
-          },
-          tx,
+        const { holdExpiresAt } = this.paymentsService.computeHoldDeadlines(
+          locked.db_now,
+          locked.registration_deadline,
         );
-
+        const reopened =
+          await this.tournamentsRepository.reopenRegistrationHold(
+            existing.tournament_registration_id,
+            holdExpiresAt,
+            tx,
+          );
         const email =
-          created.player?.users.email ??
-          created.team?.player.users.email ??
+          reopened.player?.users.email ??
+          reopened.team?.player.users.email ??
           null;
-
         return {
-          registration: created,
+          mode: 'reopened' as const,
+          registration: reopened,
           tournamentName: locked.tournament_name,
+          entryFee: locked.entry_fee.toFixed(2),
+          registrationDeadline: locked.registration_deadline,
+          isPaidTournament,
           recipientEmail: email,
         };
-      });
+      }
 
-    if (recipientEmail) {
+      const activeCount =
+        await this.tournamentsRepository.countActiveRegistrations(
+          tournamentId,
+          tx,
+        );
+      if (activeCount >= locked.max_participants) {
+        throw new ConflictException('Tournament has reached max participants');
+      }
+
+      const initialStatus = isPaidTournament
+        ? payment_status.PENDING
+        : payment_status.PAID;
+      const holdExpiresAt = isPaidTournament
+        ? this.paymentsService.computeHoldDeadlines(
+            locked.db_now,
+            locked.registration_deadline,
+          ).holdExpiresAt
+        : null;
+
+      const created = await this.tournamentsRepository.createRegistration(
+        {
+          tournament_id: tournamentId,
+          player_id: targetPlayerId,
+          team_id: targetTeamId,
+          payment_status: initialStatus,
+          hold_expires_at: holdExpiresAt,
+          hold_generation: 1,
+        },
+        tx,
+      );
+
+      const email =
+        created.player?.users.email ?? created.team?.player.users.email ?? null;
+
+      return {
+        mode: 'created' as const,
+        registration: created,
+        tournamentName: locked.tournament_name,
+        entryFee: locked.entry_fee.toFixed(2),
+        registrationDeadline: locked.registration_deadline,
+        isPaidTournament,
+        recipientEmail: email,
+      };
+    });
+
+    let checkoutUrl: string | undefined;
+    if (
+      txResult.isPaidTournament &&
+      txResult.registration.hold_expires_at !== null
+    ) {
+      const checkout =
+        await this.paymentsService.initiateCheckoutForRegistration({
+          registrationId: txResult.registration.tournament_registration_id,
+          tournamentId,
+          tournamentName: txResult.tournamentName,
+          entryFee: txResult.entryFee,
+          holdGeneration: txResult.registration.hold_generation,
+          holdExpiresAt: txResult.registration.hold_expires_at,
+          registrationDeadline: txResult.registrationDeadline,
+          customerEmail: txResult.recipientEmail ?? actor.email,
+        });
+      checkoutUrl = checkout.checkoutUrl;
+    }
+
+    if (txResult.mode === 'created' && txResult.recipientEmail) {
       await this.emailQueueService.enqueueTournamentRegistrationEmail(
-        recipientEmail,
-        tournamentName,
-        registration.tournament_registration_id,
+        txResult.recipientEmail,
+        txResult.tournamentName,
+        txResult.registration.tournament_registration_id,
       );
     }
 
-    return this.toRegistrationResponse(registration);
+    return this.toRegistrationResponse(txResult.registration, checkoutUrl);
+  }
+
+  retryPayment(
+    tournamentId: string,
+    registrationId: string,
+    actor: AuthenticatedUser,
+  ): Promise<RetryPaymentResponseDto> {
+    return this.paymentsService.retryPayment(
+      actor,
+      tournamentId,
+      registrationId,
+    );
   }
 
   async updateRegistrationPayment(
@@ -476,6 +595,7 @@ export class TournamentsService {
           existing.payment_status,
           {
             payment_status: dto.paymentStatus,
+            hold_expires_at: null,
             ...(dto.seedNumber !== undefined
               ? { seed_number: dto.seedNumber }
               : {}),
@@ -576,8 +696,15 @@ export class TournamentsService {
 
     if (registration.payment_status !== payment_status.PENDING) {
       throw new BadRequestException(
-        'Only PENDING registrations can be cancelled (hard-deleted)',
+        'Only PENDING registrations can be cancelled',
       );
+    }
+
+    const hasAttempts =
+      await this.paymentsService.hasPaymentAttempts(registrationId);
+    if (hasAttempts) {
+      await this.paymentsService.cancelHoldPreservingAudit(registrationId);
+      return;
     }
 
     const deleted = await this.tournamentsRepository.deletePendingRegistration(
@@ -669,6 +796,7 @@ export class TournamentsService {
 
   private toRegistrationResponse(
     row: TournamentRegistrationRow,
+    checkoutUrl?: string,
   ): TournamentRegistrationResponseDto {
     return {
       registrationId: row.tournament_registration_id,
@@ -681,6 +809,9 @@ export class TournamentsService {
       teamName: row.team ? row.team.team_name : null,
       seedNumber: row.seed_number,
       paymentStatus: row.payment_status,
+      holdExpiresAt: row.hold_expires_at,
+      holdGeneration: row.hold_generation,
+      ...(checkoutUrl !== undefined ? { checkoutUrl } : {}),
       finalPlacement: row.final_placement,
       prizeWon: Number(row.prize_won),
       registeredAt: row.registered_at,

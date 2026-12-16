@@ -1,4 +1,4 @@
-import { ApiProperty } from '@nestjs/swagger';
+import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import {
   discipline,
   format,
@@ -67,6 +67,17 @@ export class TournamentRegistrationResponseDto {
 
   @ApiProperty({ enum: payment_status })
   paymentStatus!: payment_status;
+
+  @ApiProperty({ type: String, format: 'date-time', nullable: true })
+  holdExpiresAt!: Date | null;
+
+  @ApiProperty({ example: 1 })
+  holdGeneration!: number;
+
+  @ApiPropertyOptional({
+    description: 'Hosted payment checkout URL for paid PENDING registrations',
+  })
+  checkoutUrl?: string;
 
   @ApiProperty({ nullable: true })
   finalPlacement!: number | null;

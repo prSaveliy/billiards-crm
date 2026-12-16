@@ -23,6 +23,7 @@ import { CurrentUser } from '../common/decorators/current-user.decorator';
 import { Public } from '../common/decorators/public.decorator';
 import { Roles } from '../common/decorators/roles.decorator';
 import type { AuthenticatedUser } from '../common/types/authenticated-user.type';
+import { RetryPaymentResponseDto } from '../payments/dto/payment-response.dto';
 import { CreateRegistrationDto } from './dto/create-registration.dto';
 import { CreateTournamentDto } from './dto/create-tournament.dto';
 import { ListTournamentsQueryDto } from './dto/list-tournaments-query.dto';
@@ -129,6 +130,23 @@ export class TournamentsController {
     @Body() dto: CreateRegistrationDto,
   ): Promise<TournamentRegistrationResponseDto> {
     return this.tournamentsService.register(id, actor, dto);
+  }
+
+  @Post(':id/registrations/:regId/retry-payment')
+  @HttpCode(HttpStatus.OK)
+  @ApiBearerAuth()
+  @ApiOperation({
+    summary:
+      'Create a new checkout session within an active PENDING hold window (max 3 attempts)',
+  })
+  @ApiResponse({ status: 200, type: RetryPaymentResponseDto })
+  @ApiResponse({ status: 410, description: 'Payment hold window has expired' })
+  retryRegistrationPayment(
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @Param('regId', new ParseUUIDPipe()) regId: string,
+    @CurrentUser() actor: AuthenticatedUser,
+  ): Promise<RetryPaymentResponseDto> {
+    return this.tournamentsService.retryPayment(id, regId, actor);
   }
 
   @Roles(user_role.DIRECTOR, user_role.ADMIN)

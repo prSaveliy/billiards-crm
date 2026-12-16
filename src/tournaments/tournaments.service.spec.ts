@@ -13,6 +13,7 @@ import {
 import type { ClubsRepository } from '../clubs/clubs.repository';
 import type { AuthenticatedUser } from '../common/types/authenticated-user.type';
 import type { EmailQueueService } from '../mailer/email-queue.service';
+import type { PaymentsService } from '../payments/payments.service';
 import type { PlayersRepository } from '../players/players.repository';
 import type { PrismaService } from '../prisma/prisma.service';
 import type { TeamsRepository } from '../teams/teams.repository';
@@ -63,6 +64,7 @@ describe('TournamentsService', () => {
   let playersRepo: jest.Mocked<PlayersRepository>;
   let teamsRepo: jest.Mocked<TeamsRepository>;
   let emailQueue: jest.Mocked<EmailQueueService>;
+  let paymentsService: jest.Mocked<PaymentsService>;
   let prisma: { $transaction: jest.Mock };
 
   beforeEach(() => {
@@ -74,8 +76,10 @@ describe('TournamentsService', () => {
       createWithSponsors: jest.fn(),
       updateOptimistic: jest.fn(),
       lockTournamentForRegistration: jest.fn(),
-      countRegistrations: jest.fn(),
+      countActiveRegistrations: jest.fn(),
+      findExistingRegistrationForEntrant: jest.fn(),
       createRegistration: jest.fn(),
+      reopenRegistrationHold: jest.fn(),
       findRegistrationInTournament: jest.fn(),
       updateRegistrationPaymentConditional: jest.fn(),
       updateRegistrationFields: jest.fn(),
@@ -101,6 +105,14 @@ describe('TournamentsService', () => {
       enqueuePaymentConfirmationEmail: jest.fn().mockResolvedValue(undefined),
     } as unknown as jest.Mocked<EmailQueueService>;
 
+    paymentsService = {
+      computeHoldDeadlines: jest.fn(),
+      initiateCheckoutForRegistration: jest.fn(),
+      retryPayment: jest.fn(),
+      hasPaymentAttempts: jest.fn(),
+      cancelHoldPreservingAudit: jest.fn(),
+    } as unknown as jest.Mocked<PaymentsService>;
+
     prisma = {
       $transaction: jest.fn((fn: (tx: unknown) => Promise<unknown>) => fn({})),
     };
@@ -111,6 +123,7 @@ describe('TournamentsService', () => {
       playersRepo,
       teamsRepo,
       emailQueue,
+      paymentsService,
       prisma as unknown as PrismaService,
     );
   });
@@ -184,6 +197,8 @@ describe('TournamentsService', () => {
       team_id: null,
       seed_number: null,
       payment_status: payment_status.PAID,
+      hold_expires_at: null,
+      hold_generation: 1,
       final_placement: null,
       prize_won: { toString: () => '0' } as never,
       registered_at: new Date(),
