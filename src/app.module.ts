@@ -16,6 +16,7 @@ import { validateEnv } from './config/env.validation';
 import { HealthModule } from './health/health.module';
 import { MailerModule } from './mailer/mailer.module';
 import { MatchesModule } from './matches/matches.module';
+import { PaymentsModule } from './payments/payments.module';
 import { PlayersModule } from './players/players.module';
 import { PrismaModule } from './prisma/prisma.module';
 import { SponsorsModule } from './sponsors/sponsors.module';
@@ -117,6 +118,7 @@ const isTestEnv = process.env.NODE_ENV === 'test';
     TeamsModule,
     ClubsModule,
     SponsorsModule,
+    PaymentsModule,
     TournamentsModule,
     MatchesModule,
     HealthModule,
