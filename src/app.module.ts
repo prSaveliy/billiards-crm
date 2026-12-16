@@ -6,6 +6,7 @@ import { APP_GUARD } from '@nestjs/core';
 import { ThrottlerGuard, ThrottlerModule } from '@nestjs/throttler';
 import { LoggerModule } from 'nestjs-pino';
 import * as crypto from 'node:crypto';
+import { AnalyticsModule } from './analytics/analytics.module';
 import { AuthModule } from './auth/auth.module';
 import { ClubsModule } from './clubs/clubs.module';
 import { JwtAuthGuard } from './common/guards/jwt-auth.guard';
@@ -121,6 +122,7 @@ const isTestEnv = process.env.NODE_ENV === 'test';
     PaymentsModule,
     TournamentsModule,
     MatchesModule,
+    AnalyticsModule,
     HealthModule,
     TokenCleanupModule,
   ],
