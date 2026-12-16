@@ -1,0 +1,119 @@
+sequenceDiagram
+    autonumber
+    actor Player as Player (PLAYER)
+    participant WebUI as Frontend (WebUI)
+    participant Guards as Guards (Throttle/JWT/Roles)
+    participant Ctrl as TournamentsController
+    participant Svc as TournamentsService
+    participant Pay as PaymentGatewayPort
+    participant DB as PostgreSQL 18
+    participant Queue as BullMQ (Redis)
+    actor Gateway as Payment Gateway
+
+    Note over Player, Gateway: Initial charge attempt fails at Payment Gateway
+
+    Player ->> Gateway: submitPayment(cardDetails, session_id='cs_101')
+    activate Gateway
+    Gateway ->> Gateway: processCharge(500.00 UAH) -> FAILED (CARD_DECLINED)
+    Gateway -) Ctrl: POST /api/webhooks/payments (rawBody, @SkipThrottle)<br/>{event_id: 'evt_fail_1', event: 'charge.failed', session_id: 'cs_101'}
+    activate Ctrl
+    Ctrl ->> Svc: handleWebhook(rawBody, headers)
+    activate Svc
+    Svc ->> Pay: verifyAndParseWebhook(rawBody, headers)
+    activate Pay
+    Pay -->> Svc: {eventId:'evt_fail_1', type:'charge.failed', sessionId:'cs_101', reason:'CARD_DECLINED'}
+    deactivate Pay
+
+    rect rgb(255, 245, 235)
+        Note over Svc, DB: Durable Commit BEFORE 200 OK — Registration stays PENDING
+        Svc ->> DB: BEGIN + INSERT INTO webhook_event (provider, 'evt_fail_1', ...)<br/>ON CONFLICT DO NOTHING RETURNING event_id<br/>UPDATE payment_attempt SET status='FAILED', failure_reason='CARD_DECLINED'<br/>WHERE provider_session_id = 'cs_101' [COMMIT]
+        activate DB
+        DB -->> Svc: committed (hold_expires_at unchanged)
+        deactivate DB
+    end
+
+    Svc -->> Ctrl: webhookProcessed
+    deactivate Svc
+    Ctrl -->> Gateway: 200 OK {received: true, processed: false}
+    deactivate Ctrl
+
+    Gateway -->> WebUI: redirect(failure_url?reg_id=101&reason=CARD_DECLINED)
+    deactivate Gateway
+    activate WebUI
+    WebUI -->> Player: showPaymentError("Card declined. Retry before hold expires?")
+    deactivate WebUI
+
+    loop While attemptsInGen < 3 AND NOW() < min(hold_expires_at - 2m, deadline)
+        Player ->> WebUI: clickRetryPayment(tournamentId, regId=101)
+        activate WebUI
+        WebUI ->> Guards: POST /api/tournaments/:id/registrations/101/retry-payment<br/>Authorization: Bearer <jwt>
+        activate Guards
+        Guards ->> Ctrl: forward(req, AuthUser{userId, role='PLAYER', playerId})
+        activate Ctrl
+        Ctrl ->> Svc: retryPayment(tournamentId, regId=101, actor)
+        activate Svc
+
+        Svc ->> DB: SELECT tr.payment_status, tr.hold_expires_at, tr.hold_generation,<br/>t.registration_deadline, t.entry_fee, COUNT(pa.attempt_id) AS attempts_in_gen<br/>FROM tournament_registration tr JOIN tournament t ...<br/>LEFT JOIN payment_attempt pa ON pa.hold_generation = tr.hold_generation
+        activate DB
+        DB -->> Svc: status='PENDING', hold_gen=1, hold_expires_at, deadline, attempts_in_gen=1 (< 3)
+        deactivate DB
+
+        alt NOW() >= min(hold_expires_at - 2m, deadline)
+            Svc -->> Ctrl: throw GoneException('SESSION_EXPIRED') [410]
+            Ctrl -->> Guards: 410 Gone {code: 'SESSION_EXPIRED'}
+            Guards -->> WebUI: 410 Gone
+            WebUI -->> Player: showError("Hold expired. Please register again.")
+        else attempts_in_gen >= 3
+            Svc -->> Ctrl: throw BadRequestException('MAX_RETRY_ATTEMPTS_EXCEEDED') [400]
+            Ctrl -->> Guards: 400 Bad Request
+            Guards -->> WebUI: 400 Bad Request
+            WebUI -->> Player: showError("Maximum retry attempts reached.")
+        else Retry Allowed (Fixed hold_expires_at NOT extended)
+            Note over Svc, Gateway: External Gateway Calls OUTSIDE DB Transaction
+            opt Prior OPEN attempt exists in current hold_generation
+                Svc ->> Pay: expireCheckoutSession(old_session_id)
+                Pay ->> Gateway: POST /v1/checkout/sessions/:old_id/expire
+                Gateway -->> Pay: 200 OK
+                Svc ->> DB: UPDATE payment_attempt SET status='EXPIRED' WHERE attempt_id=$old
+            end
+
+            Svc ->> Pay: createCheckoutSession(regId=101, fee, currency,<br/>expiresAt=min(hold_expires_at - 2m, deadline), key='checkout:101:1:2')
+            activate Pay
+            Pay ->> Gateway: POST /v1/checkout/sessions<br/>Idempotency-Key: checkout:101:1:2
+            activate Gateway
+            Gateway -->> Pay: 200 OK {session_id: 'cs_101_retry2', checkout_url}
+            deactivate Gateway
+            Pay -->> Svc: {session_id, checkout_url}
+            deactivate Pay
+
+            Svc ->> DB: INSERT INTO payment_attempt<br/>(reg_id=101, hold_gen=1, attempt=2, session_id='cs_101_retry2',<br/>amount, currency, checkout_url, status='OPEN')<br/>[On P2002 double-click: return existing attempt]
+            activate DB
+            DB -->> Svc: attempt_id
+            deactivate DB
+
+            Svc -->> Ctrl: 200 OK {checkoutUrl, holdExpiresAt, attempt: 2}
+            Ctrl -->> Guards: 200 OK {checkoutUrl}
+            Guards -->> WebUI: 200 OK {checkoutUrl}
+            WebUI -->> Player: redirect(newCheckoutUrl)
+        end
+
+        deactivate Svc
+        deactivate Ctrl
+        deactivate Guards
+        deactivate WebUI
+    end
+
+    Note over Queue, DB: BullMQ Delayed Job fires at hold_expires_at if still unpaid
+    Queue ->> Svc: process('registration-hold-expired', {regId: 101})
+    activate Svc
+    Svc ->> DB: SELECT payment_status, hold_expires_at FROM tournament_registration WHERE id = 101
+    activate DB
+    DB -->> Svc: status='PENDING', hold_expires_at <= NOW()
+    deactivate DB
+    Svc ->> DB: UPDATE payment_attempt SET status='EXPIRED'<br/>WHERE registration_id = 101 AND status = 'OPEN'
+    activate DB
+    DB -->> Svc: updated
+    deactivate DB
+    Note over Svc, DB: Registration stays PENDING (hold_expires_at <= NOW(), excluded from active_count)
+    Svc -) Queue: enqueue('session-expired-email', {regId: 101})
+    deactivate Svc

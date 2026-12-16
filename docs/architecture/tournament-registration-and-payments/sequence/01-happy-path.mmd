@@ -1,0 +1,125 @@
+sequenceDiagram
+    autonumber
+    actor Player as Player (PLAYER)
+    participant WebUI as Frontend (WebUI)
+    participant Guards as Guards (Throttle/JWT/Roles)
+    participant Ctrl as TournamentsController
+    participant Svc as TournamentsService
+    participant Pay as PaymentGatewayPort
+    participant DB as PostgreSQL 18
+    participant Queue as BullMQ (Redis)
+    actor Gateway as Payment Gateway
+
+    Player ->> WebUI: clickRegister(tournamentId)
+    activate WebUI
+    WebUI ->> Guards: POST /api/tournaments/:id/registrations<br/>Authorization: Bearer <jwt>
+    activate Guards
+    Guards ->> Guards: Redis throttle + verifyJwt(HS256, ver) + load active user
+    Guards ->> Ctrl: forward(req, AuthUser{userId, role='PLAYER', playerId})
+    activate Ctrl
+    Ctrl ->> Svc: register(tournamentId, actor)
+    activate Svc
+
+    rect rgb(235, 245, 255)
+        Note over Svc, DB: Short Transaction 1 (~5 ms) — No external HTTP inside TX
+        Svc ->> DB: BEGIN + SELECT ... FROM tournament<br/>WHERE tournament_id = $1 FOR NO KEY UPDATE
+        activate DB
+        DB -->> Svc: status='REGISTRATION_OPEN', deadline, max=32, entry_fee
+        deactivate DB
+
+        Svc ->> DB: SELECT COUNT(*) FROM tournament_registration<br/>WHERE tournament_id = $1 AND (payment_status IN ('PAID','WAIVED')<br/>OR (payment_status = 'PENDING' AND hold_expires_at > NOW()))
+        activate DB
+        DB -->> Svc: active_count = 14 (< 32)
+        deactivate DB
+
+        alt entry_fee.isZero() (Free Tournament)
+            Svc ->> DB: INSERT INTO tournament_registration<br/>(payment_status='PAID', hold_expires_at=NULL)<br/>RETURNING tournament_registration_id [COMMIT]
+            activate DB
+            DB -->> Svc: regId = 101 (PAID)
+            deactivate DB
+        else entry_fee.gt(0) (Paid Tournament)
+            Svc ->> DB: INSERT INTO tournament_registration<br/>(payment_status='PENDING', hold_generation=1,<br/>hold_expires_at=min(NOW()+dbHoldTtl, deadline)) [COMMIT]
+            activate DB
+            DB -->> Svc: regId = 101 (PENDING, lock released!)
+            deactivate DB
+        end
+    end
+
+    alt entry_fee.isZero() (Post-Commit)
+        Svc -) Queue: enqueue('tournament-registration', {regId})<br/>deduplication.id = "tournament-registration:101"
+        Svc -->> Ctrl: 201 {registration(PAID)}
+    else entry_fee.gt(0) (External I/O OUTSIDE DB Transaction)
+        Svc ->> Pay: createCheckoutSession(regId=101, fee, currency,<br/>expiresAt=min(NOW()+gatewayHoldTtl, deadline), key='checkout:101:1:1')
+        activate Pay
+        Pay ->> Gateway: POST /v1/checkout/sessions<br/>Idempotency-Key: checkout:101:1:1
+        activate Gateway
+        Gateway -->> Pay: 200 OK {session_id: 'cs_101', checkout_url}
+        deactivate Gateway
+        Pay -->> Svc: {session_id, checkout_url}
+        deactivate Pay
+
+        Note over Svc, DB: Short Transaction 2 — Persist Payment Attempt (ON DELETE RESTRICT)
+        Svc ->> DB: INSERT INTO payment_attempt<br/>(reg_id=101, hold_gen=1, attempt=1, session_id='cs_101',<br/>amount, currency, checkout_url, status='OPEN')
+        activate DB
+        DB -->> Svc: attempt_id
+        deactivate DB
+
+        Svc -) Queue: schedule delayed job 'registration-hold-expired'<br/>jobId = "hold-exp-101-<epochMs>", delay = hold_expires_at - NOW()
+        Svc -->> Ctrl: 201 {registration(PENDING), checkoutUrl, holdExpiresAt}
+    end
+
+    deactivate Svc
+    Ctrl -->> Guards: 201 Created
+    deactivate Ctrl
+    Guards -->> WebUI: 201 Created {checkoutUrl}
+    deactivate Guards
+    WebUI -->> Player: redirect(checkoutUrl)
+    deactivate WebUI
+
+    Note over Player, Gateway: Asynchronous Payment & Durable Webhook Confirmation
+
+    Player ->> Gateway: submitPayment(cardDetails, session_id='cs_101')
+    activate Gateway
+    Gateway ->> Gateway: processCharge(500.00 UAH) -> SUCCESS (charge_id='ch_999')
+    Gateway -) Ctrl: POST /api/webhooks/payments (rawBody, @SkipThrottle)<br/>Provider signature header + payload {event_id:'evt_1', session_id:'cs_101', charge_id:'ch_999', amount:500, currency:'UAH'}
+    deactivate Gateway
+    activate Ctrl
+
+    Ctrl ->> Svc: handleWebhook(rawBody, headers)
+    activate Svc
+    Svc ->> Pay: verifyAndParseWebhook(rawBody, headers)<br/>[adapter HMAC/timestamp check + normalize event]
+    activate Pay
+    Pay -->> Svc: {eventId:'evt_1', type:'charge.successful', sessionId:'cs_101', chargeId:'ch_999', amount:500, currency:'UAH'}
+    deactivate Pay
+
+    Svc ->> DB: Lookup payment_attempt by session_id='cs_101'<br/>Verify amount === attempt.amount && currency === attempt.currency
+    activate DB
+    DB -->> Svc: attempt (reg_id=101, tournament_id, amount/currency match)
+    deactivate DB
+
+    rect rgb(235, 250, 235)
+        Note over Svc, DB: Webhook Transaction — Deterministic Lock Order + Commit BEFORE 200 OK
+        Svc ->> DB: BEGIN + SELECT status, deadline, max_participants<br/>FROM tournament WHERE tournament_id = $1 FOR NO KEY UPDATE
+        activate DB
+        DB -->> Svc: status='REGISTRATION_OPEN', max=32
+        deactivate DB
+
+        Svc ->> DB: INSERT INTO webhook_event (provider, 'evt_1', 'charge.successful', 101)<br/>ON CONFLICT (provider, provider_event_id) DO NOTHING RETURNING event_id
+        activate DB
+        DB -->> Svc: event_id (0 rows -> duplicate -> COMMIT & return 200 alreadyProcessed)
+        deactivate DB
+
+        Note over Svc, DB: Registration is PENDING & hold_expires_at > NOW() -> seat already reserved
+        Svc ->> DB: UPDATE tournament_registration SET payment_status='PAID', hold_expires_at=NULL<br/>WHERE tournament_registration_id = 101 AND payment_status = 'PENDING'<br/>UPDATE payment_attempt SET status='SUCCEEDED', provider_charge_id='ch_999' [COMMIT]
+        activate DB
+        DB -->> Svc: committed (1 row)
+        deactivate DB
+    end
+
+    Note over Svc, Queue: Post-Commit Async Dispatch (Never blocks 200 OK)
+    Svc -) Queue: enqueue('payment-confirmation', {regId: 101, status: 'PAID'})<br/>deduplication.id = "payment-confirmation:101:PAID"
+
+    Svc -->> Ctrl: webhookProcessed
+    deactivate Svc
+    Ctrl -->> Gateway: 200 OK {received: true, processed: true}
+    deactivate Ctrl

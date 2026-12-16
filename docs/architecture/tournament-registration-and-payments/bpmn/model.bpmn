@@ -1,0 +1,1306 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions
+  xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+  xmlns:bpmndi="http://www.omg.org/spec/BPMN/20100524/DI"
+  xmlns:dc="http://www.omg.org/spec/DD/20100524/DC"
+  xmlns:di="http://www.omg.org/spec/DD/20100524/DI"
+  id="Definitions_BilliardCRM_Payment_Prod"
+  targetNamespace="http://billiard-crm.local/bpmn/payment-prod">
+
+  <bpmn:collaboration id="Collab_PaymentProd">
+    <bpmn:participant id="Pool_Player" name="Player (WebUI)" processRef="Proc_Player" />
+    <bpmn:participant id="Pool_CRM" name="Billiard CRM (NestJS + PostgreSQL 18 + BullMQ)" processRef="Proc_CRM" />
+    <bpmn:participant id="Pool_Gateway" name="Payment Gateway (Black Box)" />
+    <bpmn:messageFlow id="MF_RegisterReq" name="POST /api/tournaments/:id/registrations (JWT)" sourceRef="Task_P_ClickReg" targetRef="Start_CRM_Reg" />
+    <bpmn:messageFlow id="MF_ErrorResp" name="400 / 403 / 409 Error" sourceRef="Send_CRM_Error" targetRef="Catch_P_Error" />
+    <bpmn:messageFlow id="MF_GwErrResp" name="502 Bad Gateway" sourceRef="Task_CRM_GwErrExpire" targetRef="Catch_P_Error" />
+    <bpmn:messageFlow id="MF_FreeConfirmed" name="201 {PAID}" sourceRef="Send_CRM_FreeOk" targetRef="Catch_P_FreeConfirmed" />
+    <bpmn:messageFlow id="MF_ReuseResp" name="200 {existingCheckoutUrl}" sourceRef="Send_CRM_ReuseUrl" targetRef="Catch_P_Checkout" />
+    <bpmn:messageFlow id="MF_CreateSession" name="POST /v1/checkout/sessions (Idempotency-Key)" sourceRef="Task_CRM_CreateCheckout" targetRef="Pool_Gateway" />
+    <bpmn:messageFlow id="MF_SessionResp" name="200 {session_id, checkout_url}" sourceRef="Pool_Gateway" targetRef="Task_CRM_CreateCheckout" />
+    <bpmn:messageFlow id="MF_SendCheckout" name="201 / 200 {checkoutUrl, holdExpiresAt}" sourceRef="Send_CRM_Checkout" targetRef="Catch_P_Checkout" />
+    <bpmn:messageFlow id="MF_SubmitCard" name="submitPayment(card, session_id)" sourceRef="Task_P_Pay" targetRef="Pool_Gateway" />
+    <bpmn:messageFlow id="MF_RedirectFail" name="redirect(failure_url)" sourceRef="Pool_Gateway" targetRef="Catch_P_PayFailed" />
+    <bpmn:messageFlow id="MF_RetryReq" name="POST .../retry-payment (JWT)" sourceRef="Task_P_Retry" targetRef="Catch_CRM_RetryReq" />
+    <bpmn:messageFlow id="MF_RetryCreate" name="Expire old + POST /v1/checkout/sessions" sourceRef="Task_CRM_RetryCheckout" targetRef="Pool_Gateway" />
+    <bpmn:messageFlow id="MF_RetryResp" name="200 {new_checkout_url}" sourceRef="Pool_Gateway" targetRef="Task_CRM_RetryCheckout" />
+    <bpmn:messageFlow id="MF_SendRetryUrl" name="200 {newCheckoutUrl}" sourceRef="Send_CRM_RetryUrl" targetRef="Catch_P_RetryUrl" />
+    <bpmn:messageFlow id="MF_RetryDenied" name="410 / 400 Retry denied" sourceRef="Send_CRM_RetryDenied" targetRef="Catch_P_RetryDenied" />
+    <bpmn:messageFlow id="MF_HoldExpired" name="Email: SESSION_EXPIRED" sourceRef="Send_CRM_HoldExpired" targetRef="Catch_P_HoldExpired" />
+    <bpmn:messageFlow id="MF_WebhookIn" name="POST /api/webhooks/payments (rawBody)" sourceRef="Pool_Gateway" targetRef="Start_CRM_Webhook" />
+    <bpmn:messageFlow id="MF_WhFailAck" name="200 OK (after DB commit)" sourceRef="Send_CRM_WhFailAck" targetRef="Pool_Gateway" />
+    <bpmn:messageFlow id="MF_WhDupAck" name="200 OK {alreadyProcessed}" sourceRef="Send_CRM_WhDupAck" targetRef="Pool_Gateway" />
+    <bpmn:messageFlow id="MF_WhSuccessAck" name="200 OK (after DB commit)" sourceRef="Send_CRM_WhSuccessAck" targetRef="Pool_Gateway" />
+    <bpmn:messageFlow id="MF_ConfirmNotify" name="Email: REGISTRATION_CONFIRMED" sourceRef="Send_CRM_ConfirmEmail" targetRef="Catch_P_Confirmed" />
+    <bpmn:messageFlow id="MF_WhRefundAck" name="200 OK (after DB commit)" sourceRef="Send_CRM_WhRefundAck" targetRef="Pool_Gateway" />
+    <bpmn:messageFlow id="MF_RefundCall" name="POST /v1/refunds (BullMQ async)" sourceRef="Send_CRM_AutoRefund" targetRef="Pool_Gateway" />
+    <bpmn:messageFlow id="MF_RefundNotify" name="Email: PAYMENT_REFUNDED" sourceRef="Send_CRM_AutoRefund" targetRef="Catch_P_Refunded" />
+  </bpmn:collaboration>
+
+  <bpmn:process id="Proc_Player" isExecutable="false">
+    <bpmn:startEvent id="Start_Player" name="Wants to join tournament">
+      <bpmn:outgoing>SF_P1</bpmn:outgoing>
+    </bpmn:startEvent>
+    <bpmn:userTask id="Task_P_ClickReg" name="Click Register">
+      <bpmn:incoming>SF_P1</bpmn:incoming>
+      <bpmn:outgoing>SF_P2</bpmn:outgoing>
+    </bpmn:userTask>
+    <bpmn:eventBasedGateway id="EBG_P_RegResp" name="Wait for CRM response">
+      <bpmn:incoming>SF_P2</bpmn:incoming>
+      <bpmn:outgoing>SF_P_ToErr</bpmn:outgoing>
+      <bpmn:outgoing>SF_P_ToFree</bpmn:outgoing>
+      <bpmn:outgoing>SF_P_ToCheckout</bpmn:outgoing>
+    </bpmn:eventBasedGateway>
+    <bpmn:intermediateCatchEvent id="Catch_P_Error" name="Error (400/403/409/502)">
+      <bpmn:incoming>SF_P_ToErr</bpmn:incoming>
+      <bpmn:outgoing>SF_P_ErrEnd</bpmn:outgoing>
+      <bpmn:messageEventDefinition />
+    </bpmn:intermediateCatchEvent>
+    <bpmn:endEvent id="End_P_Rejected" name="Registration rejected">
+      <bpmn:incoming>SF_P_ErrEnd</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:intermediateCatchEvent id="Catch_P_FreeConfirmed" name="201 {PAID} (Free)">
+      <bpmn:incoming>SF_P_ToFree</bpmn:incoming>
+      <bpmn:outgoing>SF_P_FreeEnd</bpmn:outgoing>
+      <bpmn:messageEventDefinition />
+    </bpmn:intermediateCatchEvent>
+    <bpmn:endEvent id="End_P_FreeConfirmed" name="Registered (Free)">
+      <bpmn:incoming>SF_P_FreeEnd</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:intermediateCatchEvent id="Catch_P_Checkout" name="Checkout URL received">
+      <bpmn:incoming>SF_P_ToCheckout</bpmn:incoming>
+      <bpmn:outgoing>SF_P_ToPayMerge</bpmn:outgoing>
+      <bpmn:messageEventDefinition />
+    </bpmn:intermediateCatchEvent>
+    <bpmn:exclusiveGateway id="Merge_P_Pay">
+      <bpmn:incoming>SF_P_ToPayMerge</bpmn:incoming>
+      <bpmn:incoming>SF_P_RetryLoop</bpmn:incoming>
+      <bpmn:outgoing>SF_P_ToPay</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+    <bpmn:userTask id="Task_P_Pay" name="Enter card &amp; pay on Hosted Checkout">
+      <bpmn:incoming>SF_P_ToPay</bpmn:incoming>
+      <bpmn:outgoing>SF_P_ToPayWait</bpmn:outgoing>
+    </bpmn:userTask>
+    <bpmn:eventBasedGateway id="EBG_P_PayResult" name="Wait for payment outcome">
+      <bpmn:incoming>SF_P_ToPayWait</bpmn:incoming>
+      <bpmn:outgoing>SF_P_ToFail</bpmn:outgoing>
+      <bpmn:outgoing>SF_P_ToExp</bpmn:outgoing>
+      <bpmn:outgoing>SF_P_ToConf</bpmn:outgoing>
+      <bpmn:outgoing>SF_P_ToRef</bpmn:outgoing>
+    </bpmn:eventBasedGateway>
+    <bpmn:intermediateCatchEvent id="Catch_P_PayFailed" name="Card declined (failure_url)">
+      <bpmn:incoming>SF_P_ToFail</bpmn:incoming>
+      <bpmn:outgoing>SF_P_ToRetryTask</bpmn:outgoing>
+      <bpmn:messageEventDefinition />
+    </bpmn:intermediateCatchEvent>
+    <bpmn:userTask id="Task_P_Retry" name="Click Retry Payment">
+      <bpmn:incoming>SF_P_ToRetryTask</bpmn:incoming>
+      <bpmn:outgoing>SF_P_ToRetryWait</bpmn:outgoing>
+    </bpmn:userTask>
+    <bpmn:eventBasedGateway id="EBG_P_RetryResp" name="Wait for retry response">
+      <bpmn:incoming>SF_P_ToRetryWait</bpmn:incoming>
+      <bpmn:outgoing>SF_P_ToRetryUrl</bpmn:outgoing>
+      <bpmn:outgoing>SF_P_ToRetryDenied</bpmn:outgoing>
+    </bpmn:eventBasedGateway>
+    <bpmn:intermediateCatchEvent id="Catch_P_RetryUrl" name="New checkout URL">
+      <bpmn:incoming>SF_P_ToRetryUrl</bpmn:incoming>
+      <bpmn:outgoing>SF_P_RetryLoop</bpmn:outgoing>
+      <bpmn:messageEventDefinition />
+    </bpmn:intermediateCatchEvent>
+    <bpmn:intermediateCatchEvent id="Catch_P_RetryDenied" name="Retry denied (410/400)">
+      <bpmn:incoming>SF_P_ToRetryDenied</bpmn:incoming>
+      <bpmn:outgoing>SF_P_RetryDeniedEnd</bpmn:outgoing>
+      <bpmn:messageEventDefinition />
+    </bpmn:intermediateCatchEvent>
+    <bpmn:endEvent id="End_P_RetryDenied" name="Retry denied">
+      <bpmn:incoming>SF_P_RetryDeniedEnd</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:intermediateCatchEvent id="Catch_P_HoldExpired" name="SESSION_EXPIRED">
+      <bpmn:incoming>SF_P_ToExp</bpmn:incoming>
+      <bpmn:outgoing>SF_P_ExpEnd</bpmn:outgoing>
+      <bpmn:messageEventDefinition />
+    </bpmn:intermediateCatchEvent>
+    <bpmn:endEvent id="End_P_Expired" name="Hold expired">
+      <bpmn:incoming>SF_P_ExpEnd</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:intermediateCatchEvent id="Catch_P_Confirmed" name="REGISTRATION_CONFIRMED">
+      <bpmn:incoming>SF_P_ToConf</bpmn:incoming>
+      <bpmn:outgoing>SF_P_ConfEnd</bpmn:outgoing>
+      <bpmn:messageEventDefinition />
+    </bpmn:intermediateCatchEvent>
+    <bpmn:endEvent id="End_P_Confirmed" name="Registered &amp; Confirmed">
+      <bpmn:incoming>SF_P_ConfEnd</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:intermediateCatchEvent id="Catch_P_Refunded" name="PAYMENT_REFUNDED">
+      <bpmn:incoming>SF_P_ToRef</bpmn:incoming>
+      <bpmn:outgoing>SF_P_RefEnd</bpmn:outgoing>
+      <bpmn:messageEventDefinition />
+    </bpmn:intermediateCatchEvent>
+    <bpmn:endEvent id="End_P_Refunded" name="Auto-refunded">
+      <bpmn:incoming>SF_P_RefEnd</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:sequenceFlow id="SF_P1" sourceRef="Start_Player" targetRef="Task_P_ClickReg" />
+    <bpmn:sequenceFlow id="SF_P2" sourceRef="Task_P_ClickReg" targetRef="EBG_P_RegResp" />
+    <bpmn:sequenceFlow id="SF_P_ToErr" sourceRef="EBG_P_RegResp" targetRef="Catch_P_Error" />
+    <bpmn:sequenceFlow id="SF_P_ErrEnd" sourceRef="Catch_P_Error" targetRef="End_P_Rejected" />
+    <bpmn:sequenceFlow id="SF_P_ToFree" sourceRef="EBG_P_RegResp" targetRef="Catch_P_FreeConfirmed" />
+    <bpmn:sequenceFlow id="SF_P_FreeEnd" sourceRef="Catch_P_FreeConfirmed" targetRef="End_P_FreeConfirmed" />
+    <bpmn:sequenceFlow id="SF_P_ToCheckout" sourceRef="EBG_P_RegResp" targetRef="Catch_P_Checkout" />
+    <bpmn:sequenceFlow id="SF_P_ToPayMerge" sourceRef="Catch_P_Checkout" targetRef="Merge_P_Pay" />
+    <bpmn:sequenceFlow id="SF_P_RetryLoop" sourceRef="Catch_P_RetryUrl" targetRef="Merge_P_Pay" />
+    <bpmn:sequenceFlow id="SF_P_ToPay" sourceRef="Merge_P_Pay" targetRef="Task_P_Pay" />
+    <bpmn:sequenceFlow id="SF_P_ToPayWait" sourceRef="Task_P_Pay" targetRef="EBG_P_PayResult" />
+    <bpmn:sequenceFlow id="SF_P_ToFail" sourceRef="EBG_P_PayResult" targetRef="Catch_P_PayFailed" />
+    <bpmn:sequenceFlow id="SF_P_ToRetryTask" sourceRef="Catch_P_PayFailed" targetRef="Task_P_Retry" />
+    <bpmn:sequenceFlow id="SF_P_ToRetryWait" sourceRef="Task_P_Retry" targetRef="EBG_P_RetryResp" />
+    <bpmn:sequenceFlow id="SF_P_ToRetryUrl" sourceRef="EBG_P_RetryResp" targetRef="Catch_P_RetryUrl" />
+    <bpmn:sequenceFlow id="SF_P_ToRetryDenied" sourceRef="EBG_P_RetryResp" targetRef="Catch_P_RetryDenied" />
+    <bpmn:sequenceFlow id="SF_P_RetryDeniedEnd" sourceRef="Catch_P_RetryDenied" targetRef="End_P_RetryDenied" />
+    <bpmn:sequenceFlow id="SF_P_ToExp" sourceRef="EBG_P_PayResult" targetRef="Catch_P_HoldExpired" />
+    <bpmn:sequenceFlow id="SF_P_ExpEnd" sourceRef="Catch_P_HoldExpired" targetRef="End_P_Expired" />
+    <bpmn:sequenceFlow id="SF_P_ToConf" sourceRef="EBG_P_PayResult" targetRef="Catch_P_Confirmed" />
+    <bpmn:sequenceFlow id="SF_P_ConfEnd" sourceRef="Catch_P_Confirmed" targetRef="End_P_Confirmed" />
+    <bpmn:sequenceFlow id="SF_P_ToRef" sourceRef="EBG_P_PayResult" targetRef="Catch_P_Refunded" />
+    <bpmn:sequenceFlow id="SF_P_RefEnd" sourceRef="Catch_P_Refunded" targetRef="End_P_Refunded" />
+  </bpmn:process>
+
+  <bpmn:process id="Proc_CRM" isExecutable="false">
+    <bpmn:startEvent id="Start_CRM_Reg" name="POST /registrations">
+      <bpmn:outgoing>SF_C1</bpmn:outgoing>
+      <bpmn:messageEventDefinition />
+    </bpmn:startEvent>
+    <bpmn:serviceTask id="Task_CRM_Guards" name="Throttle (Redis) + Verify JWT (HS256, ver) &amp; Role">
+      <bpmn:incoming>SF_C1</bpmn:incoming>
+      <bpmn:outgoing>SF_C2</bpmn:outgoing>
+    </bpmn:serviceTask>
+    <bpmn:serviceTask id="Task_CRM_Tx1" name="TX 1: Lock Tournament (FOR NO KEY UPDATE), Check Quota &amp; Existing Reg">
+      <bpmn:incoming>SF_C2</bpmn:incoming>
+      <bpmn:outgoing>SF_C3</bpmn:outgoing>
+    </bpmn:serviceTask>
+    <bpmn:exclusiveGateway id="XOR_CRM_Valid" name="Validation outcome?">
+      <bpmn:incoming>SF_C3</bpmn:incoming>
+      <bpmn:outgoing>SF_C_Invalid</bpmn:outgoing>
+      <bpmn:outgoing>SF_C_Free</bpmn:outgoing>
+      <bpmn:outgoing>SF_C_Reuse</bpmn:outgoing>
+      <bpmn:outgoing>SF_C_NewOrRefresh</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+    <bpmn:sendTask id="Send_CRM_Error" name="Return 400 / 403 / 409 (ROLLBACK)">
+      <bpmn:incoming>SF_C_Invalid</bpmn:incoming>
+      <bpmn:outgoing>SF_C_ErrEnd</bpmn:outgoing>
+    </bpmn:sendTask>
+    <bpmn:endEvent id="End_CRM_Rejected" name="Rejected">
+      <bpmn:incoming>SF_C_ErrEnd</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:serviceTask id="Task_CRM_InsertFree" name="TX 1 Commit: INSERT reg [PAID, hold=NULL]">
+      <bpmn:incoming>SF_C_Free</bpmn:incoming>
+      <bpmn:outgoing>SF_C_FreeSend</bpmn:outgoing>
+    </bpmn:serviceTask>
+    <bpmn:sendTask id="Send_CRM_FreeOk" name="Enqueue BullMQ email &amp; return 201 {PAID}">
+      <bpmn:incoming>SF_C_FreeSend</bpmn:incoming>
+      <bpmn:outgoing>SF_C_FreeEnd</bpmn:outgoing>
+    </bpmn:sendTask>
+    <bpmn:endEvent id="End_CRM_FreeDone" name="Confirmed (Free)">
+      <bpmn:incoming>SF_C_FreeEnd</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:sendTask id="Send_CRM_ReuseUrl" name="Return 200 {existingCheckoutUrl}">
+      <bpmn:incoming>SF_C_Reuse</bpmn:incoming>
+      <bpmn:outgoing>SF_C_ReuseEnd</bpmn:outgoing>
+    </bpmn:sendTask>
+    <bpmn:endEvent id="End_CRM_Reused" name="Existing hold reused">
+      <bpmn:incoming>SF_C_ReuseEnd</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:serviceTask id="Task_CRM_Tx1Commit" name="TX 1 Commit: INSERT/Refresh PENDING (hold_gen++, hold_expires_at) &amp; Release Lock">
+      <bpmn:incoming>SF_C_NewOrRefresh</bpmn:incoming>
+      <bpmn:outgoing>SF_C_ToGateway</bpmn:outgoing>
+    </bpmn:serviceTask>
+    <bpmn:serviceTask id="Task_CRM_CreateCheckout" name="OUTSIDE TX: Create Checkout Session (adapter TTL, Idempotency-Key)">
+      <bpmn:incoming>SF_C_ToGateway</bpmn:incoming>
+      <bpmn:outgoing>SF_C_ToPersist</bpmn:outgoing>
+    </bpmn:serviceTask>
+    <bpmn:boundaryEvent id="Boundary_CRM_GwErr" name="Gateway 5xx" attachedToRef="Task_CRM_CreateCheckout" cancelActivity="true">
+      <bpmn:outgoing>SF_C_GwErr</bpmn:outgoing>
+      <bpmn:errorEventDefinition />
+    </bpmn:boundaryEvent>
+    <bpmn:sendTask id="Task_CRM_GwErrExpire" name="Set hold_expires_at=NOW() &amp; return 502">
+      <bpmn:incoming>SF_C_GwErr</bpmn:incoming>
+      <bpmn:outgoing>SF_C_GwErrEnd</bpmn:outgoing>
+    </bpmn:sendTask>
+    <bpmn:endEvent id="End_CRM_GwErr" name="Checkout failed">
+      <bpmn:incoming>SF_C_GwErrEnd</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:serviceTask id="Task_CRM_PersistAttempt" name="TX 2: INSERT payment_attempt [OPEN] + Schedule BullMQ Delayed Hold Job">
+      <bpmn:incoming>SF_C_ToPersist</bpmn:incoming>
+      <bpmn:outgoing>SF_C_ToSendCheckout</bpmn:outgoing>
+    </bpmn:serviceTask>
+    <bpmn:sendTask id="Send_CRM_Checkout" name="Return 201 / 200 {checkoutUrl, holdExpiresAt}">
+      <bpmn:incoming>SF_C_ToSendCheckout</bpmn:incoming>
+      <bpmn:outgoing>SF_C_ToWaitMerge</bpmn:outgoing>
+    </bpmn:sendTask>
+    <bpmn:exclusiveGateway id="Merge_CRM_Wait">
+      <bpmn:incoming>SF_C_ToWaitMerge</bpmn:incoming>
+      <bpmn:incoming>SF_C_RetryBack</bpmn:incoming>
+      <bpmn:outgoing>SF_C_ToEBG</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+    <bpmn:eventBasedGateway id="EBG_CRM_Wait" name="Wait for Retry or Hold Expiry">
+      <bpmn:incoming>SF_C_ToEBG</bpmn:incoming>
+      <bpmn:outgoing>SF_C_ToTimer</bpmn:outgoing>
+      <bpmn:outgoing>SF_C_ToRetryReq</bpmn:outgoing>
+    </bpmn:eventBasedGateway>
+    <bpmn:intermediateCatchEvent id="Catch_CRM_Timer" name="BullMQ Delayed Job: hold_expires_at">
+      <bpmn:incoming>SF_C_ToTimer</bpmn:incoming>
+      <bpmn:outgoing>SF_C_ExpireTask</bpmn:outgoing>
+      <bpmn:timerEventDefinition />
+    </bpmn:intermediateCatchEvent>
+    <bpmn:serviceTask id="Task_CRM_Expire" name="If still PENDING: mark OPEN attempts EXPIRED">
+      <bpmn:incoming>SF_C_ExpireTask</bpmn:incoming>
+      <bpmn:outgoing>SF_C_ExpireNotify</bpmn:outgoing>
+    </bpmn:serviceTask>
+    <bpmn:sendTask id="Send_CRM_HoldExpired" name="Enqueue SESSION_EXPIRED email">
+      <bpmn:incoming>SF_C_ExpireNotify</bpmn:incoming>
+      <bpmn:outgoing>SF_C_ExpireEnd</bpmn:outgoing>
+    </bpmn:sendTask>
+    <bpmn:endEvent id="End_CRM_Expired" name="Hold expired">
+      <bpmn:incoming>SF_C_ExpireEnd</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:intermediateCatchEvent id="Catch_CRM_RetryReq" name="POST .../retry-payment">
+      <bpmn:incoming>SF_C_ToRetryReq</bpmn:incoming>
+      <bpmn:outgoing>SF_C_CheckRetry</bpmn:outgoing>
+      <bpmn:messageEventDefinition />
+    </bpmn:intermediateCatchEvent>
+    <bpmn:exclusiveGateway id="XOR_CRM_Retry" name="attempts &lt; 3 AND NOW() &lt; min(hold-2m, deadline)?">
+      <bpmn:incoming>SF_C_CheckRetry</bpmn:incoming>
+      <bpmn:outgoing>SF_C_RetryNo</bpmn:outgoing>
+      <bpmn:outgoing>SF_C_RetryYes</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+    <bpmn:sendTask id="Send_CRM_RetryDenied" name="Return 410 / 400 (SESSION_EXPIRED / MAX_RETRIES)">
+      <bpmn:incoming>SF_C_RetryNo</bpmn:incoming>
+      <bpmn:outgoing>SF_C_RetryDeniedEnd</bpmn:outgoing>
+    </bpmn:sendTask>
+    <bpmn:endEvent id="End_CRM_RetryDenied" name="Retry denied">
+      <bpmn:incoming>SF_C_RetryDeniedEnd</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:serviceTask id="Task_CRM_RetryCheckout" name="OUTSIDE TX: Expire prior OPEN session, create retry session &amp; INSERT attempt">
+      <bpmn:incoming>SF_C_RetryYes</bpmn:incoming>
+      <bpmn:outgoing>SF_C_SendRetry</bpmn:outgoing>
+    </bpmn:serviceTask>
+    <bpmn:sendTask id="Send_CRM_RetryUrl" name="Return 200 {newCheckoutUrl}">
+      <bpmn:incoming>SF_C_SendRetry</bpmn:incoming>
+      <bpmn:outgoing>SF_C_RetryBack</bpmn:outgoing>
+    </bpmn:sendTask>
+    <bpmn:startEvent id="Start_CRM_Webhook" name="POST /api/webhooks/payments">
+      <bpmn:outgoing>SF_W1</bpmn:outgoing>
+      <bpmn:messageEventDefinition />
+    </bpmn:startEvent>
+    <bpmn:serviceTask id="Task_CRM_WhVerify" name="Adapter verify HMAC &amp; timestamp (rawBody) + Verify amount &amp; currency">
+      <bpmn:incoming>SF_W1</bpmn:incoming>
+      <bpmn:outgoing>SF_W2</bpmn:outgoing>
+    </bpmn:serviceTask>
+    <bpmn:exclusiveGateway id="XOR_CRM_WhType" name="Event type?">
+      <bpmn:incoming>SF_W2</bpmn:incoming>
+      <bpmn:outgoing>SF_W_Fail</bpmn:outgoing>
+      <bpmn:outgoing>SF_W_Succ</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+    <bpmn:serviceTask id="Task_CRM_WhFailTx" name="TX: INSERT webhook_event (ON CONFLICT DO NOTHING) &amp; mark attempt FAILED">
+      <bpmn:incoming>SF_W_Fail</bpmn:incoming>
+      <bpmn:outgoing>SF_W_FailAck</bpmn:outgoing>
+    </bpmn:serviceTask>
+    <bpmn:sendTask id="Send_CRM_WhFailAck" name="Return 200 OK (after DB commit)">
+      <bpmn:incoming>SF_W_FailAck</bpmn:incoming>
+      <bpmn:outgoing>SF_W_FailEnd</bpmn:outgoing>
+    </bpmn:sendTask>
+    <bpmn:endEvent id="End_CRM_WhFailed" name="Failure recorded">
+      <bpmn:incoming>SF_W_FailEnd</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:serviceTask id="Task_CRM_WhSuccTx" name="TX: Lock Tournament, INSERT webhook_event (dedup), Check eligibility &amp; other_active">
+      <bpmn:incoming>SF_W_Succ</bpmn:incoming>
+      <bpmn:outgoing>SF_W_Outcome</bpmn:outgoing>
+    </bpmn:serviceTask>
+    <bpmn:exclusiveGateway id="XOR_CRM_WhOutcome" name="Eligibility outcome?">
+      <bpmn:incoming>SF_W_Outcome</bpmn:incoming>
+      <bpmn:outgoing>SF_W_Dup</bpmn:outgoing>
+      <bpmn:outgoing>SF_W_Paid</bpmn:outgoing>
+      <bpmn:outgoing>SF_W_Refund</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+    <bpmn:sendTask id="Send_CRM_WhDupAck" name="Return 200 OK {alreadyProcessed}">
+      <bpmn:incoming>SF_W_Dup</bpmn:incoming>
+      <bpmn:outgoing>SF_W_DupEnd</bpmn:outgoing>
+    </bpmn:sendTask>
+    <bpmn:endEvent id="End_CRM_WhDup" name="Duplicate ignored">
+      <bpmn:incoming>SF_W_DupEnd</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:serviceTask id="Task_CRM_CommitPaid" name="TX Commit: reg = PAID, attempt = SUCCEEDED">
+      <bpmn:incoming>SF_W_Paid</bpmn:incoming>
+      <bpmn:outgoing>SF_W_PaidAck</bpmn:outgoing>
+    </bpmn:serviceTask>
+    <bpmn:sendTask id="Send_CRM_WhSuccessAck" name="Return 200 OK (AFTER DB Commit)">
+      <bpmn:incoming>SF_W_PaidAck</bpmn:incoming>
+      <bpmn:outgoing>SF_W_PaidEmail</bpmn:outgoing>
+    </bpmn:sendTask>
+    <bpmn:sendTask id="Send_CRM_ConfirmEmail" name="Post-Commit: Enqueue payment-confirmation email">
+      <bpmn:incoming>SF_W_PaidEmail</bpmn:incoming>
+      <bpmn:outgoing>SF_W_PaidEnd</bpmn:outgoing>
+    </bpmn:sendTask>
+    <bpmn:endEvent id="End_CRM_Confirmed" name="Registration Confirmed">
+      <bpmn:incoming>SF_W_PaidEnd</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:serviceTask id="Task_CRM_CommitRefund" name="TX Commit: attempt = REFUND_PENDING (expire PENDING hold; keep PAID untouched)">
+      <bpmn:incoming>SF_W_Refund</bpmn:incoming>
+      <bpmn:outgoing>SF_W_RefundAck</bpmn:outgoing>
+    </bpmn:serviceTask>
+    <bpmn:sendTask id="Send_CRM_WhRefundAck" name="Return 200 OK (AFTER DB Commit)">
+      <bpmn:incoming>SF_W_RefundAck</bpmn:incoming>
+      <bpmn:outgoing>SF_W_RefundQueue</bpmn:outgoing>
+    </bpmn:sendTask>
+    <bpmn:sendTask id="Send_CRM_AutoRefund" name="Post-Commit: BullMQ auto-refund -&gt; POST /v1/refunds -&gt; mark REFUNDED &amp; email">
+      <bpmn:incoming>SF_W_RefundQueue</bpmn:incoming>
+      <bpmn:outgoing>SF_W_RefundEnd</bpmn:outgoing>
+    </bpmn:sendTask>
+    <bpmn:endEvent id="End_CRM_Refunded" name="Auto-Refunded">
+      <bpmn:incoming>SF_W_RefundEnd</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:sequenceFlow id="SF_C1" sourceRef="Start_CRM_Reg" targetRef="Task_CRM_Guards" />
+    <bpmn:sequenceFlow id="SF_C2" sourceRef="Task_CRM_Guards" targetRef="Task_CRM_Tx1" />
+    <bpmn:sequenceFlow id="SF_C3" sourceRef="Task_CRM_Tx1" targetRef="XOR_CRM_Valid" />
+    <bpmn:sequenceFlow id="SF_C_Invalid" name="Invalid / Closed / Full / Paid" sourceRef="XOR_CRM_Valid" targetRef="Send_CRM_Error" />
+    <bpmn:sequenceFlow id="SF_C_ErrEnd" sourceRef="Send_CRM_Error" targetRef="End_CRM_Rejected" />
+    <bpmn:sequenceFlow id="SF_C_Free" name="entry_fee == 0" sourceRef="XOR_CRM_Valid" targetRef="Task_CRM_InsertFree" />
+    <bpmn:sequenceFlow id="SF_C_FreeSend" sourceRef="Task_CRM_InsertFree" targetRef="Send_CRM_FreeOk" />
+    <bpmn:sequenceFlow id="SF_C_FreeEnd" sourceRef="Send_CRM_FreeOk" targetRef="End_CRM_FreeDone" />
+    <bpmn:sequenceFlow id="SF_C_Reuse" name="Active PENDING (reuse URL)" sourceRef="XOR_CRM_Valid" targetRef="Send_CRM_ReuseUrl" />
+    <bpmn:sequenceFlow id="SF_C_ReuseEnd" sourceRef="Send_CRM_ReuseUrl" targetRef="End_CRM_Reused" />
+    <bpmn:sequenceFlow id="SF_C_NewOrRefresh" name="New / Expired / Refunded (fee &gt; 0)" sourceRef="XOR_CRM_Valid" targetRef="Task_CRM_Tx1Commit" />
+    <bpmn:sequenceFlow id="SF_C_ToGateway" sourceRef="Task_CRM_Tx1Commit" targetRef="Task_CRM_CreateCheckout" />
+    <bpmn:sequenceFlow id="SF_C_GwErr" sourceRef="Boundary_CRM_GwErr" targetRef="Task_CRM_GwErrExpire" />
+    <bpmn:sequenceFlow id="SF_C_GwErrEnd" sourceRef="Task_CRM_GwErrExpire" targetRef="End_CRM_GwErr" />
+    <bpmn:sequenceFlow id="SF_C_ToPersist" sourceRef="Task_CRM_CreateCheckout" targetRef="Task_CRM_PersistAttempt" />
+    <bpmn:sequenceFlow id="SF_C_ToSendCheckout" sourceRef="Task_CRM_PersistAttempt" targetRef="Send_CRM_Checkout" />
+    <bpmn:sequenceFlow id="SF_C_ToWaitMerge" sourceRef="Send_CRM_Checkout" targetRef="Merge_CRM_Wait" />
+    <bpmn:sequenceFlow id="SF_C_RetryBack" sourceRef="Send_CRM_RetryUrl" targetRef="Merge_CRM_Wait" />
+    <bpmn:sequenceFlow id="SF_C_ToEBG" sourceRef="Merge_CRM_Wait" targetRef="EBG_CRM_Wait" />
+    <bpmn:sequenceFlow id="SF_C_ToTimer" sourceRef="EBG_CRM_Wait" targetRef="Catch_CRM_Timer" />
+    <bpmn:sequenceFlow id="SF_C_ExpireTask" sourceRef="Catch_CRM_Timer" targetRef="Task_CRM_Expire" />
+    <bpmn:sequenceFlow id="SF_C_ExpireNotify" sourceRef="Task_CRM_Expire" targetRef="Send_CRM_HoldExpired" />
+    <bpmn:sequenceFlow id="SF_C_ExpireEnd" sourceRef="Send_CRM_HoldExpired" targetRef="End_CRM_Expired" />
+    <bpmn:sequenceFlow id="SF_C_ToRetryReq" sourceRef="EBG_CRM_Wait" targetRef="Catch_CRM_RetryReq" />
+    <bpmn:sequenceFlow id="SF_C_CheckRetry" sourceRef="Catch_CRM_RetryReq" targetRef="XOR_CRM_Retry" />
+    <bpmn:sequenceFlow id="SF_C_RetryNo" name="No" sourceRef="XOR_CRM_Retry" targetRef="Send_CRM_RetryDenied" />
+    <bpmn:sequenceFlow id="SF_C_RetryDeniedEnd" sourceRef="Send_CRM_RetryDenied" targetRef="End_CRM_RetryDenied" />
+    <bpmn:sequenceFlow id="SF_C_RetryYes" name="Yes" sourceRef="XOR_CRM_Retry" targetRef="Task_CRM_RetryCheckout" />
+    <bpmn:sequenceFlow id="SF_C_SendRetry" sourceRef="Task_CRM_RetryCheckout" targetRef="Send_CRM_RetryUrl" />
+    <bpmn:sequenceFlow id="SF_W1" sourceRef="Start_CRM_Webhook" targetRef="Task_CRM_WhVerify" />
+    <bpmn:sequenceFlow id="SF_W2" sourceRef="Task_CRM_WhVerify" targetRef="XOR_CRM_WhType" />
+    <bpmn:sequenceFlow id="SF_W_Fail" name="charge.failed" sourceRef="XOR_CRM_WhType" targetRef="Task_CRM_WhFailTx" />
+    <bpmn:sequenceFlow id="SF_W_FailAck" sourceRef="Task_CRM_WhFailTx" targetRef="Send_CRM_WhFailAck" />
+    <bpmn:sequenceFlow id="SF_W_FailEnd" sourceRef="Send_CRM_WhFailAck" targetRef="End_CRM_WhFailed" />
+    <bpmn:sequenceFlow id="SF_W_Succ" name="charge.successful" sourceRef="XOR_CRM_WhType" targetRef="Task_CRM_WhSuccTx" />
+    <bpmn:sequenceFlow id="SF_W_Outcome" sourceRef="Task_CRM_WhSuccTx" targetRef="XOR_CRM_WhOutcome" />
+    <bpmn:sequenceFlow id="SF_W_Dup" name="Duplicate event" sourceRef="XOR_CRM_WhOutcome" targetRef="Send_CRM_WhDupAck" />
+    <bpmn:sequenceFlow id="SF_W_DupEnd" sourceRef="Send_CRM_WhDupAck" targetRef="End_CRM_WhDup" />
+    <bpmn:sequenceFlow id="SF_W_Paid" name="Seat eligible" sourceRef="XOR_CRM_WhOutcome" targetRef="Task_CRM_CommitPaid" />
+    <bpmn:sequenceFlow id="SF_W_PaidAck" sourceRef="Task_CRM_CommitPaid" targetRef="Send_CRM_WhSuccessAck" />
+    <bpmn:sequenceFlow id="SF_W_PaidEmail" sourceRef="Send_CRM_WhSuccessAck" targetRef="Send_CRM_ConfirmEmail" />
+    <bpmn:sequenceFlow id="SF_W_PaidEnd" sourceRef="Send_CRM_ConfirmEmail" targetRef="End_CRM_Confirmed" />
+    <bpmn:sequenceFlow id="SF_W_Refund" name="Late+Full / Closed / Already PAID" sourceRef="XOR_CRM_WhOutcome" targetRef="Task_CRM_CommitRefund" />
+    <bpmn:sequenceFlow id="SF_W_RefundAck" sourceRef="Task_CRM_CommitRefund" targetRef="Send_CRM_WhRefundAck" />
+    <bpmn:sequenceFlow id="SF_W_RefundQueue" sourceRef="Send_CRM_WhRefundAck" targetRef="Send_CRM_AutoRefund" />
+    <bpmn:sequenceFlow id="SF_W_RefundEnd" sourceRef="Send_CRM_AutoRefund" targetRef="End_CRM_Refunded" />
+  </bpmn:process>
+
+  <bpmndi:BPMNDiagram id="BPMNDiagram_PaymentProd">
+    <bpmndi:BPMNPlane id="BPMNPlane_PaymentProd" bpmnElement="Collab_PaymentProd">
+      <bpmndi:BPMNShape id="Shape_Pool_Player" bpmnElement="Pool_Player" isHorizontal="false">
+        <dc:Bounds x="40" y="40" width="420" height="2480" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_Pool_CRM" bpmnElement="Pool_CRM" isHorizontal="false">
+        <dc:Bounds x="520" y="40" width="1080" height="2480" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_Pool_Gateway" bpmnElement="Pool_Gateway" isHorizontal="false">
+        <dc:Bounds x="1660" y="40" width="220" height="2480" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_Start_Player" bpmnElement="Start_Player">
+        <dc:Bounds x="232" y="92" width="36" height="36" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="195" y="134" width="110" height="27" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_Task_P_ClickReg" bpmnElement="Task_P_ClickReg">
+        <dc:Bounds x="170" y="176" width="160" height="68" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_EBG_P_RegResp" bpmnElement="EBG_P_RegResp">
+        <dc:Bounds x="225" y="315" width="50" height="50" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="282" y="326" width="95" height="27" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_Catch_P_Error" bpmnElement="Catch_P_Error">
+        <dc:Bounds x="92" y="442" width="36" height="36" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="48" y="412" width="125" height="27" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_End_P_Rejected" bpmnElement="End_P_Rejected">
+        <dc:Bounds x="92" y="552" width="36" height="36" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="60" y="594" width="100" height="27" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_Catch_P_FreeConfirmed" bpmnElement="Catch_P_FreeConfirmed">
+        <dc:Bounds x="372" y="442" width="36" height="36" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="335" y="412" width="110" height="27" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_End_P_FreeConfirmed" bpmnElement="End_P_FreeConfirmed">
+        <dc:Bounds x="372" y="552" width="36" height="36" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="340" y="594" width="100" height="27" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_Catch_P_Checkout" bpmnElement="Catch_P_Checkout">
+        <dc:Bounds x="232" y="692" width="36" height="36" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="275" y="696" width="100" height="27" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_Merge_P_Pay" bpmnElement="Merge_P_Pay" isMarkerVisible="true">
+        <dc:Bounds x="225" y="785" width="50" height="50" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_Task_P_Pay" bpmnElement="Task_P_Pay">
+        <dc:Bounds x="160" y="892" width="180" height="76" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_EBG_P_PayResult" bpmnElement="EBG_P_PayResult">
+        <dc:Bounds x="225" y="1035" width="50" height="50" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="282" y="1046" width="100" height="27" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_Catch_P_PayFailed" bpmnElement="Catch_P_PayFailed">
+        <dc:Bounds x="102" y="1192" width="36" height="36" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="52" y="1162" width="130" height="27" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_Task_P_Retry" bpmnElement="Task_P_Retry">
+        <dc:Bounds x="40" y="1296" width="160" height="68" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_EBG_P_RetryResp" bpmnElement="EBG_P_RetryResp">
+        <dc:Bounds x="95" y="1430" width="50" height="50" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="48" y="1490" width="90" height="27" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_Catch_P_RetryUrl" bpmnElement="Catch_P_RetryUrl">
+        <dc:Bounds x="202" y="1542" width="36" height="36" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="244" y="1546" width="90" height="27" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_Catch_P_RetryDenied" bpmnElement="Catch_P_RetryDenied">
+        <dc:Bounds x="92" y="1642" width="36" height="36" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="48" y="1612" width="125" height="27" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_End_P_RetryDenied" bpmnElement="End_P_RetryDenied">
+        <dc:Bounds x="92" y="1752" width="36" height="36" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="65" y="1794" width="90" height="20" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_Catch_P_HoldExpired" bpmnElement="Catch_P_HoldExpired">
+        <dc:Bounds x="242" y="1752" width="36" height="36" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="282" y="1756" width="105" height="20" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_End_P_Expired" bpmnElement="End_P_Expired">
+        <dc:Bounds x="242" y="1862" width="36" height="36" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="215" y="1904" width="90" height="20" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_Catch_P_Confirmed" bpmnElement="Catch_P_Confirmed">
+        <dc:Bounds x="152" y="2212" width="36" height="36" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="110" y="2182" width="120" height="27" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_End_P_Confirmed" bpmnElement="End_P_Confirmed">
+        <dc:Bounds x="152" y="2322" width="36" height="36" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="115" y="2364" width="110" height="27" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_Catch_P_Refunded" bpmnElement="Catch_P_Refunded">
+        <dc:Bounds x="332" y="2212" width="36" height="36" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="290" y="2182" width="120" height="27" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_End_P_Refunded" bpmnElement="End_P_Refunded">
+        <dc:Bounds x="332" y="2322" width="36" height="36" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="300" y="2364" width="100" height="20" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_Start_CRM_Reg" bpmnElement="Start_CRM_Reg">
+        <dc:Bounds x="942" y="92" width="36" height="36" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="990" y="98" width="120" height="20" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_Task_CRM_Guards" bpmnElement="Task_CRM_Guards">
+        <dc:Bounds x="840" y="174" width="240" height="82" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_Task_CRM_Tx1" bpmnElement="Task_CRM_Tx1">
+        <dc:Bounds x="840" y="289" width="240" height="82" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_XOR_CRM_Valid" bpmnElement="XOR_CRM_Valid" isMarkerVisible="true">
+        <dc:Bounds x="935" y="420" width="50" height="50" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="985" y="396" width="115" height="20" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_Send_CRM_Error" bpmnElement="Send_CRM_Error">
+        <dc:Bounds x="560" y="407" width="180" height="76" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_End_CRM_Rejected" bpmnElement="End_CRM_Rejected">
+        <dc:Bounds x="632" y="542" width="36" height="36" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="615" y="584" width="70" height="20" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_Task_CRM_InsertFree" bpmnElement="Task_CRM_InsertFree">
+        <dc:Bounds x="1200" y="407" width="180" height="76" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_Send_CRM_FreeOk" bpmnElement="Send_CRM_FreeOk">
+        <dc:Bounds x="1200" y="522" width="180" height="76" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_End_CRM_FreeDone" bpmnElement="End_CRM_FreeDone">
+        <dc:Bounds x="1272" y="642" width="36" height="36" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="1245" y="684" width="90" height="20" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_Send_CRM_ReuseUrl" bpmnElement="Send_CRM_ReuseUrl">
+        <dc:Bounds x="590" y="622" width="180" height="76" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_End_CRM_Reused" bpmnElement="End_CRM_Reused">
+        <dc:Bounds x="662" y="742" width="36" height="36" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="625" y="784" width="110" height="20" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_Task_CRM_Tx1Commit" bpmnElement="Task_CRM_Tx1Commit">
+        <dc:Bounds x="840" y="529" width="240" height="82" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_Task_CRM_CreateCheckout" bpmnElement="Task_CRM_CreateCheckout">
+        <dc:Bounds x="840" y="659" width="240" height="82" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_Boundary_CRM_GwErr" bpmnElement="Boundary_CRM_GwErr">
+        <dc:Bounds x="1062" y="682" width="36" height="36" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="1102" y="668" width="85" height="20" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_Task_CRM_GwErrExpire" bpmnElement="Task_CRM_GwErrExpire">
+        <dc:Bounds x="1200" y="732" width="180" height="76" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_End_CRM_GwErr" bpmnElement="End_CRM_GwErr">
+        <dc:Bounds x="1272" y="852" width="36" height="36" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="1240" y="894" width="100" height="20" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_Task_CRM_PersistAttempt" bpmnElement="Task_CRM_PersistAttempt">
+        <dc:Bounds x="840" y="789" width="240" height="82" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_Send_CRM_Checkout" bpmnElement="Send_CRM_Checkout">
+        <dc:Bounds x="870" y="917" width="180" height="76" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_Merge_CRM_Wait" bpmnElement="Merge_CRM_Wait" isMarkerVisible="true">
+        <dc:Bounds x="935" y="1040" width="50" height="50" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_EBG_CRM_Wait" bpmnElement="EBG_CRM_Wait">
+        <dc:Bounds x="935" y="1140" width="50" height="50" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="992" y="1152" width="115" height="27" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_Catch_CRM_Timer" bpmnElement="Catch_CRM_Timer">
+        <dc:Bounds x="682" y="1247" width="36" height="36" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="555" y="1252" width="120" height="27" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_Task_CRM_Expire" bpmnElement="Task_CRM_Expire">
+        <dc:Bounds x="610" y="1342" width="180" height="76" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_Send_CRM_HoldExpired" bpmnElement="Send_CRM_HoldExpired">
+        <dc:Bounds x="610" y="1462" width="180" height="76" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_End_CRM_Expired" bpmnElement="End_CRM_Expired">
+        <dc:Bounds x="682" y="1582" width="36" height="36" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="655" y="1624" width="90" height="20" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_Catch_CRM_RetryReq" bpmnElement="Catch_CRM_RetryReq">
+        <dc:Bounds x="1122" y="1247" width="36" height="36" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="1165" y="1252" width="120" height="27" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_XOR_CRM_Retry" bpmnElement="XOR_CRM_Retry" isMarkerVisible="true">
+        <dc:Bounds x="1115" y="1345" width="50" height="50" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="1045" y="1398" width="175" height="27" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_Send_CRM_RetryDenied" bpmnElement="Send_CRM_RetryDenied">
+        <dc:Bounds x="850" y="1447" width="180" height="76" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_End_CRM_RetryDenied" bpmnElement="End_CRM_RetryDenied">
+        <dc:Bounds x="922" y="1572" width="36" height="36" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="895" y="1614" width="90" height="20" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_Task_CRM_RetryCheckout" bpmnElement="Task_CRM_RetryCheckout">
+        <dc:Bounds x="1200" y="1444" width="240" height="82" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_Send_CRM_RetryUrl" bpmnElement="Send_CRM_RetryUrl">
+        <dc:Bounds x="1230" y="1567" width="180" height="76" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_Start_CRM_Webhook" bpmnElement="Start_CRM_Webhook">
+        <dc:Bounds x="1342" y="1712" width="36" height="36" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="1310" y="1682" width="125" height="27" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_Task_CRM_WhVerify" bpmnElement="Task_CRM_WhVerify">
+        <dc:Bounds x="980" y="1689" width="240" height="82" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_XOR_CRM_WhType" bpmnElement="XOR_CRM_WhType" isMarkerVisible="true">
+        <dc:Bounds x="885" y="1705" width="50" height="50" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="860" y="1682" width="100" height="20" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_Task_CRM_WhFailTx" bpmnElement="Task_CRM_WhFailTx">
+        <dc:Bounds x="1020" y="1809" width="240" height="82" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_Send_CRM_WhFailAck" bpmnElement="Send_CRM_WhFailAck">
+        <dc:Bounds x="1330" y="1812" width="180" height="76" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_End_CRM_WhFailed" bpmnElement="End_CRM_WhFailed">
+        <dc:Bounds x="1537" y="1832" width="36" height="36" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="1515" y="1802" width="80" height="27" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_Task_CRM_WhSuccTx" bpmnElement="Task_CRM_WhSuccTx">
+        <dc:Bounds x="600" y="1809" width="240" height="82" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_XOR_CRM_WhOutcome" bpmnElement="XOR_CRM_WhOutcome" isMarkerVisible="true">
+        <dc:Bounds x="695" y="1940" width="50" height="50" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="755" y="1952" width="115" height="27" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_Send_CRM_WhDupAck" bpmnElement="Send_CRM_WhDupAck">
+        <dc:Bounds x="530" y="2046" width="160" height="68" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_End_CRM_WhDup" bpmnElement="End_CRM_WhDup">
+        <dc:Bounds x="592" y="2167" width="36" height="36" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="560" y="2209" width="100" height="20" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_Task_CRM_CommitPaid" bpmnElement="Task_CRM_CommitPaid">
+        <dc:Bounds x="810" y="2042" width="180" height="76" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_Send_CRM_WhSuccessAck" bpmnElement="Send_CRM_WhSuccessAck">
+        <dc:Bounds x="810" y="2157" width="180" height="76" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_Send_CRM_ConfirmEmail" bpmnElement="Send_CRM_ConfirmEmail">
+        <dc:Bounds x="810" y="2267" width="180" height="76" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_End_CRM_Confirmed" bpmnElement="End_CRM_Confirmed">
+        <dc:Bounds x="882" y="2382" width="36" height="36" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="845" y="2424" width="110" height="27" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_Task_CRM_CommitRefund" bpmnElement="Task_CRM_CommitRefund">
+        <dc:Bounds x="1130" y="2039" width="240" height="82" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_Send_CRM_WhRefundAck" bpmnElement="Send_CRM_WhRefundAck">
+        <dc:Bounds x="1160" y="2157" width="180" height="76" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_Send_CRM_AutoRefund" bpmnElement="Send_CRM_AutoRefund">
+        <dc:Bounds x="1130" y="2264" width="240" height="82" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_End_CRM_Refunded" bpmnElement="End_CRM_Refunded">
+        <dc:Bounds x="1232" y="2382" width="36" height="36" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="1195" y="2424" width="110" height="20" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNEdge id="Edge_SF_P1" bpmnElement="SF_P1">
+        <di:waypoint x="250" y="128" />
+        <di:waypoint x="250" y="176" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_SF_P2" bpmnElement="SF_P2">
+        <di:waypoint x="250" y="244" />
+        <di:waypoint x="250" y="315" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_SF_P_ToErr" bpmnElement="SF_P_ToErr">
+        <di:waypoint x="225" y="340" />
+        <di:waypoint x="110" y="340" />
+        <di:waypoint x="110" y="442" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_SF_P_ErrEnd" bpmnElement="SF_P_ErrEnd">
+        <di:waypoint x="110" y="478" />
+        <di:waypoint x="110" y="552" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_SF_P_ToFree" bpmnElement="SF_P_ToFree">
+        <di:waypoint x="275" y="340" />
+        <di:waypoint x="390" y="340" />
+        <di:waypoint x="390" y="442" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_SF_P_FreeEnd" bpmnElement="SF_P_FreeEnd">
+        <di:waypoint x="390" y="478" />
+        <di:waypoint x="390" y="552" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_SF_P_ToCheckout" bpmnElement="SF_P_ToCheckout">
+        <di:waypoint x="250" y="365" />
+        <di:waypoint x="250" y="692" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_SF_P_ToPayMerge" bpmnElement="SF_P_ToPayMerge">
+        <di:waypoint x="250" y="728" />
+        <di:waypoint x="250" y="785" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_SF_P_RetryLoop" bpmnElement="SF_P_RetryLoop">
+        <di:waypoint x="238" y="1560" />
+        <di:waypoint x="415" y="1560" />
+        <di:waypoint x="415" y="810" />
+        <di:waypoint x="275" y="810" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_SF_P_ToPay" bpmnElement="SF_P_ToPay">
+        <di:waypoint x="250" y="835" />
+        <di:waypoint x="250" y="892" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_SF_P_ToPayWait" bpmnElement="SF_P_ToPayWait">
+        <di:waypoint x="250" y="968" />
+        <di:waypoint x="250" y="1035" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_SF_P_ToFail" bpmnElement="SF_P_ToFail">
+        <di:waypoint x="225" y="1060" />
+        <di:waypoint x="120" y="1060" />
+        <di:waypoint x="120" y="1192" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_SF_P_ToRetryTask" bpmnElement="SF_P_ToRetryTask">
+        <di:waypoint x="120" y="1228" />
+        <di:waypoint x="120" y="1296" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_SF_P_ToRetryWait" bpmnElement="SF_P_ToRetryWait">
+        <di:waypoint x="120" y="1364" />
+        <di:waypoint x="120" y="1430" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_SF_P_ToRetryUrl" bpmnElement="SF_P_ToRetryUrl">
+        <di:waypoint x="145" y="1455" />
+        <di:waypoint x="220" y="1455" />
+        <di:waypoint x="220" y="1542" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_SF_P_ToRetryDenied" bpmnElement="SF_P_ToRetryDenied">
+        <di:waypoint x="120" y="1480" />
+        <di:waypoint x="120" y="1580" />
+        <di:waypoint x="110" y="1580" />
+        <di:waypoint x="110" y="1642" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_SF_P_RetryDeniedEnd" bpmnElement="SF_P_RetryDeniedEnd">
+        <di:waypoint x="110" y="1678" />
+        <di:waypoint x="110" y="1752" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_SF_P_ToExp" bpmnElement="SF_P_ToExp">
+        <di:waypoint x="250" y="1085" />
+        <di:waypoint x="250" y="1130" />
+        <di:waypoint x="260" y="1130" />
+        <di:waypoint x="260" y="1752" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_SF_P_ExpEnd" bpmnElement="SF_P_ExpEnd">
+        <di:waypoint x="260" y="1788" />
+        <di:waypoint x="260" y="1862" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_SF_P_ToConf" bpmnElement="SF_P_ToConf">
+        <di:waypoint x="275" y="1060" />
+        <di:waypoint x="330" y="1060" />
+        <di:waypoint x="330" y="1980" />
+        <di:waypoint x="170" y="1980" />
+        <di:waypoint x="170" y="2212" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_SF_P_ConfEnd" bpmnElement="SF_P_ConfEnd">
+        <di:waypoint x="170" y="2248" />
+        <di:waypoint x="170" y="2322" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_SF_P_ToRef" bpmnElement="SF_P_ToRef">
+        <di:waypoint x="275" y="1060" />
+        <di:waypoint x="370" y="1060" />
+        <di:waypoint x="370" y="1980" />
+        <di:waypoint x="350" y="1980" />
+        <di:waypoint x="350" y="2212" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_SF_P_RefEnd" bpmnElement="SF_P_RefEnd">
+        <di:waypoint x="350" y="2248" />
+        <di:waypoint x="350" y="2322" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_SF_C1" bpmnElement="SF_C1">
+        <di:waypoint x="960" y="128" />
+        <di:waypoint x="960" y="174" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_SF_C2" bpmnElement="SF_C2">
+        <di:waypoint x="960" y="256" />
+        <di:waypoint x="960" y="289" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_SF_C3" bpmnElement="SF_C3">
+        <di:waypoint x="960" y="371" />
+        <di:waypoint x="960" y="420" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_SF_C_Invalid" bpmnElement="SF_C_Invalid">
+        <di:waypoint x="935" y="445" />
+        <di:waypoint x="740" y="445" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="760" y="412" width="160" height="27" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_SF_C_ErrEnd" bpmnElement="SF_C_ErrEnd">
+        <di:waypoint x="650" y="483" />
+        <di:waypoint x="650" y="542" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_SF_C_Free" bpmnElement="SF_C_Free">
+        <di:waypoint x="985" y="445" />
+        <di:waypoint x="1200" y="445" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="1045" y="452" width="110" height="20" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_SF_C_FreeSend" bpmnElement="SF_C_FreeSend">
+        <di:waypoint x="1290" y="483" />
+        <di:waypoint x="1290" y="522" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_SF_C_FreeEnd" bpmnElement="SF_C_FreeEnd">
+        <di:waypoint x="1290" y="598" />
+        <di:waypoint x="1290" y="642" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_SF_C_Reuse" bpmnElement="SF_C_Reuse">
+        <di:waypoint x="935" y="445" />
+        <di:waypoint x="800" y="445" />
+        <di:waypoint x="800" y="660" />
+        <di:waypoint x="770" y="660" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="700" y="560" width="95" height="40" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_SF_C_ReuseEnd" bpmnElement="SF_C_ReuseEnd">
+        <di:waypoint x="680" y="698" />
+        <di:waypoint x="680" y="742" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_SF_C_NewOrRefresh" bpmnElement="SF_C_NewOrRefresh">
+        <di:waypoint x="960" y="470" />
+        <di:waypoint x="960" y="529" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="970" y="480" width="165" height="27" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_SF_C_ToGateway" bpmnElement="SF_C_ToGateway">
+        <di:waypoint x="960" y="611" />
+        <di:waypoint x="960" y="659" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_SF_C_GwErr" bpmnElement="SF_C_GwErr">
+        <di:waypoint x="1098" y="700" />
+        <di:waypoint x="1290" y="700" />
+        <di:waypoint x="1290" y="732" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_SF_C_GwErrEnd" bpmnElement="SF_C_GwErrEnd">
+        <di:waypoint x="1290" y="808" />
+        <di:waypoint x="1290" y="852" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_SF_C_ToPersist" bpmnElement="SF_C_ToPersist">
+        <di:waypoint x="960" y="741" />
+        <di:waypoint x="960" y="789" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_SF_C_ToSendCheckout" bpmnElement="SF_C_ToSendCheckout">
+        <di:waypoint x="960" y="871" />
+        <di:waypoint x="960" y="917" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_SF_C_ToWaitMerge" bpmnElement="SF_C_ToWaitMerge">
+        <di:waypoint x="960" y="993" />
+        <di:waypoint x="960" y="1040" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_SF_C_RetryBack" bpmnElement="SF_C_RetryBack">
+        <di:waypoint x="1410" y="1605" />
+        <di:waypoint x="1520" y="1605" />
+        <di:waypoint x="1520" y="1065" />
+        <di:waypoint x="985" y="1065" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_SF_C_ToEBG" bpmnElement="SF_C_ToEBG">
+        <di:waypoint x="960" y="1090" />
+        <di:waypoint x="960" y="1140" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_SF_C_ToTimer" bpmnElement="SF_C_ToTimer">
+        <di:waypoint x="935" y="1165" />
+        <di:waypoint x="700" y="1165" />
+        <di:waypoint x="700" y="1247" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_SF_C_ExpireTask" bpmnElement="SF_C_ExpireTask">
+        <di:waypoint x="700" y="1283" />
+        <di:waypoint x="700" y="1342" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_SF_C_ExpireNotify" bpmnElement="SF_C_ExpireNotify">
+        <di:waypoint x="700" y="1418" />
+        <di:waypoint x="700" y="1462" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_SF_C_ExpireEnd" bpmnElement="SF_C_ExpireEnd">
+        <di:waypoint x="700" y="1538" />
+        <di:waypoint x="700" y="1582" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_SF_C_ToRetryReq" bpmnElement="SF_C_ToRetryReq">
+        <di:waypoint x="985" y="1165" />
+        <di:waypoint x="1140" y="1165" />
+        <di:waypoint x="1140" y="1247" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_SF_C_CheckRetry" bpmnElement="SF_C_CheckRetry">
+        <di:waypoint x="1140" y="1283" />
+        <di:waypoint x="1140" y="1345" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_SF_C_RetryNo" bpmnElement="SF_C_RetryNo">
+        <di:waypoint x="1115" y="1370" />
+        <di:waypoint x="940" y="1370" />
+        <di:waypoint x="940" y="1447" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="1020" y="1348" width="30" height="20" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_SF_C_RetryDeniedEnd" bpmnElement="SF_C_RetryDeniedEnd">
+        <di:waypoint x="940" y="1523" />
+        <di:waypoint x="940" y="1572" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_SF_C_RetryYes" bpmnElement="SF_C_RetryYes">
+        <di:waypoint x="1165" y="1370" />
+        <di:waypoint x="1320" y="1370" />
+        <di:waypoint x="1320" y="1444" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="1240" y="1348" width="35" height="20" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_SF_C_SendRetry" bpmnElement="SF_C_SendRetry">
+        <di:waypoint x="1320" y="1526" />
+        <di:waypoint x="1320" y="1567" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_SF_W1" bpmnElement="SF_W1">
+        <di:waypoint x="1342" y="1730" />
+        <di:waypoint x="1220" y="1730" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_SF_W2" bpmnElement="SF_W2">
+        <di:waypoint x="980" y="1730" />
+        <di:waypoint x="935" y="1730" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_SF_W_Fail" bpmnElement="SF_W_Fail">
+        <di:waypoint x="910" y="1755" />
+        <di:waypoint x="910" y="1850" />
+        <di:waypoint x="1020" y="1850" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="920" y="1825" width="90" height="20" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_SF_W_FailAck" bpmnElement="SF_W_FailAck">
+        <di:waypoint x="1260" y="1850" />
+        <di:waypoint x="1330" y="1850" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_SF_W_FailEnd" bpmnElement="SF_W_FailEnd">
+        <di:waypoint x="1510" y="1850" />
+        <di:waypoint x="1537" y="1850" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_SF_W_Succ" bpmnElement="SF_W_Succ">
+        <di:waypoint x="885" y="1730" />
+        <di:waypoint x="720" y="1730" />
+        <di:waypoint x="720" y="1809" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="745" y="1706" width="115" height="20" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_SF_W_Outcome" bpmnElement="SF_W_Outcome">
+        <di:waypoint x="720" y="1891" />
+        <di:waypoint x="720" y="1940" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_SF_W_Dup" bpmnElement="SF_W_Dup">
+        <di:waypoint x="695" y="1965" />
+        <di:waypoint x="610" y="1965" />
+        <di:waypoint x="610" y="2046" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="560" y="1938" width="100" height="20" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_SF_W_DupEnd" bpmnElement="SF_W_DupEnd">
+        <di:waypoint x="610" y="2114" />
+        <di:waypoint x="610" y="2167" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_SF_W_Paid" bpmnElement="SF_W_Paid">
+        <di:waypoint x="720" y="1990" />
+        <di:waypoint x="720" y="2015" />
+        <di:waypoint x="900" y="2015" />
+        <di:waypoint x="900" y="2042" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="790" y="1993" width="95" height="20" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_SF_W_PaidAck" bpmnElement="SF_W_PaidAck">
+        <di:waypoint x="900" y="2118" />
+        <di:waypoint x="900" y="2157" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_SF_W_PaidEmail" bpmnElement="SF_W_PaidEmail">
+        <di:waypoint x="900" y="2233" />
+        <di:waypoint x="900" y="2267" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_SF_W_PaidEnd" bpmnElement="SF_W_PaidEnd">
+        <di:waypoint x="900" y="2343" />
+        <di:waypoint x="900" y="2382" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_SF_W_Refund" bpmnElement="SF_W_Refund">
+        <di:waypoint x="745" y="1965" />
+        <di:waypoint x="1250" y="1965" />
+        <di:waypoint x="1250" y="2039" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="965" y="1940" width="210" height="20" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_SF_W_RefundAck" bpmnElement="SF_W_RefundAck">
+        <di:waypoint x="1250" y="2121" />
+        <di:waypoint x="1250" y="2157" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_SF_W_RefundQueue" bpmnElement="SF_W_RefundQueue">
+        <di:waypoint x="1250" y="2233" />
+        <di:waypoint x="1250" y="2264" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_SF_W_RefundEnd" bpmnElement="SF_W_RefundEnd">
+        <di:waypoint x="1250" y="2346" />
+        <di:waypoint x="1250" y="2382" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_MF_RegisterReq" bpmnElement="MF_RegisterReq">
+        <di:waypoint x="330" y="210" />
+        <di:waypoint x="490" y="210" />
+        <di:waypoint x="490" y="110" />
+        <di:waypoint x="942" y="110" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="535" y="86" width="260" height="27" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_MF_ErrorResp" bpmnElement="MF_ErrorResp">
+        <di:waypoint x="560" y="445" />
+        <di:waypoint x="480" y="445" />
+        <di:waypoint x="480" y="460" />
+        <di:waypoint x="128" y="460" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="465" y="422" width="110" height="27" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_MF_GwErrResp" bpmnElement="MF_GwErrResp">
+        <di:waypoint x="1380" y="770" />
+        <di:waypoint x="1560" y="770" />
+        <di:waypoint x="1560" y="910" />
+        <di:waypoint x="470" y="910" />
+        <di:waypoint x="470" y="465" />
+        <di:waypoint x="128" y="460" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="1405" y="885" width="110" height="20" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_MF_FreeConfirmed" bpmnElement="MF_FreeConfirmed">
+        <di:waypoint x="1200" y="560" />
+        <di:waypoint x="1170" y="560" />
+        <di:waypoint x="1170" y="505" />
+        <di:waypoint x="505" y="505" />
+        <di:waypoint x="505" y="460" />
+        <di:waypoint x="408" y="460" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="470" y="480" width="80" height="20" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_MF_ReuseResp" bpmnElement="MF_ReuseResp">
+        <di:waypoint x="590" y="660" />
+        <di:waypoint x="495" y="660" />
+        <di:waypoint x="495" y="710" />
+        <di:waypoint x="268" y="710" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="465" y="640" width="120" height="20" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_MF_CreateSession" bpmnElement="MF_CreateSession">
+        <di:waypoint x="1080" y="685" />
+        <di:waypoint x="1660" y="685" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="1460" y="655" width="195" height="27" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_MF_SessionResp" bpmnElement="MF_SessionResp">
+        <di:waypoint x="1660" y="715" />
+        <di:waypoint x="1080" y="715" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="1465" y="718" width="185" height="20" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_MF_SendCheckout" bpmnElement="MF_SendCheckout">
+        <di:waypoint x="870" y="955" />
+        <di:waypoint x="480" y="955" />
+        <di:waypoint x="480" y="720" />
+        <di:waypoint x="268" y="710" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="535" y="932" width="220" height="20" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_MF_SubmitCard" bpmnElement="MF_SubmitCard">
+        <di:waypoint x="340" y="930" />
+        <di:waypoint x="470" y="930" />
+        <di:waypoint x="470" y="1020" />
+        <di:waypoint x="1660" y="1020" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="1440" y="998" width="210" height="20" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_MF_RedirectFail" bpmnElement="MF_RedirectFail">
+        <di:waypoint x="1660" y="1210" />
+        <di:waypoint x="1580" y="1210" />
+        <di:waypoint x="1580" y="1120" />
+        <di:waypoint x="485" y="1120" />
+        <di:waypoint x="485" y="1210" />
+        <di:waypoint x="138" y="1210" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="1450" y="1185" width="130" height="20" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_MF_RetryReq" bpmnElement="MF_RetryReq">
+        <di:waypoint x="200" y="1330" />
+        <di:waypoint x="495" y="1330" />
+        <di:waypoint x="495" y="1225" />
+        <di:waypoint x="1055" y="1225" />
+        <di:waypoint x="1055" y="1265" />
+        <di:waypoint x="1122" y="1265" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="860" y="1202" width="180" height="20" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_MF_RetryCreate" bpmnElement="MF_RetryCreate">
+        <di:waypoint x="1440" y="1470" />
+        <di:waypoint x="1660" y="1470" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="1460" y="1440" width="195" height="27" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_MF_RetryResp" bpmnElement="MF_RetryResp">
+        <di:waypoint x="1660" y="1500" />
+        <di:waypoint x="1440" y="1500" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="1470" y="1504" width="150" height="20" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_MF_SendRetryUrl" bpmnElement="MF_SendRetryUrl">
+        <di:waypoint x="1320" y="1643" />
+        <di:waypoint x="1320" y="1665" />
+        <di:waypoint x="495" y="1665" />
+        <di:waypoint x="495" y="1560" />
+        <di:waypoint x="238" y="1560" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="1120" y="1642" width="145" height="20" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_MF_RetryDenied" bpmnElement="MF_RetryDenied">
+        <di:waypoint x="850" y="1485" />
+        <di:waypoint x="820" y="1485" />
+        <di:waypoint x="820" y="1640" />
+        <di:waypoint x="475" y="1640" />
+        <di:waypoint x="475" y="1660" />
+        <di:waypoint x="128" y="1660" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="525" y="1618" width="150" height="20" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_MF_HoldExpired" bpmnElement="MF_HoldExpired">
+        <di:waypoint x="610" y="1500" />
+        <di:waypoint x="485" y="1500" />
+        <di:waypoint x="485" y="1770" />
+        <di:waypoint x="278" y="1770" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="465" y="1515" width="135" height="20" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_MF_WebhookIn" bpmnElement="MF_WebhookIn">
+        <di:waypoint x="1660" y="1730" />
+        <di:waypoint x="1378" y="1730" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="1445" y="1700" width="210" height="27" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_MF_WhFailAck" bpmnElement="MF_WhFailAck">
+        <di:waypoint x="1420" y="1888" />
+        <di:waypoint x="1420" y="1910" />
+        <di:waypoint x="1660" y="1910" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="1460" y="1888" width="160" height="20" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_MF_WhDupAck" bpmnElement="MF_WhDupAck">
+        <di:waypoint x="530" y="2080" />
+        <di:waypoint x="500" y="2080" />
+        <di:waypoint x="500" y="1925" />
+        <di:waypoint x="1660" y="1925" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="1465" y="1928" width="160" height="20" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_MF_WhSuccessAck" bpmnElement="MF_WhSuccessAck">
+        <di:waypoint x="990" y="2195" />
+        <di:waypoint x="1055" y="2195" />
+        <di:waypoint x="1055" y="2145" />
+        <di:waypoint x="1660" y="2145" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="1460" y="2122" width="160" height="20" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_MF_ConfirmNotify" bpmnElement="MF_ConfirmNotify">
+        <di:waypoint x="810" y="2305" />
+        <di:waypoint x="480" y="2305" />
+        <di:waypoint x="480" y="2230" />
+        <di:waypoint x="188" y="2230" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="525" y="2282" width="195" height="20" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_MF_WhRefundAck" bpmnElement="MF_WhRefundAck">
+        <di:waypoint x="1340" y="2195" />
+        <di:waypoint x="1660" y="2195" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="1460" y="2172" width="160" height="20" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_MF_RefundCall" bpmnElement="MF_RefundCall">
+        <di:waypoint x="1370" y="2305" />
+        <di:waypoint x="1660" y="2305" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="1445" y="2278" width="195" height="27" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_MF_RefundNotify" bpmnElement="MF_RefundNotify">
+        <di:waypoint x="1130" y="2305" />
+        <di:waypoint x="1070" y="2305" />
+        <di:waypoint x="1070" y="2365" />
+        <di:waypoint x="495" y="2365" />
+        <di:waypoint x="495" y="2230" />
+        <di:waypoint x="368" y="2230" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="525" y="2342" width="170" height="20" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+    </bpmndi:BPMNPlane>
+  </bpmndi:BPMNDiagram>
+</bpmn:definitions>

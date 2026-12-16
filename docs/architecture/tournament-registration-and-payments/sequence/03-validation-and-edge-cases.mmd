@@ -1,0 +1,109 @@
+sequenceDiagram
+    autonumber
+    actor Player as Player (PLAYER)
+    participant WebUI as Frontend (WebUI)
+    participant Guards as Guards (Throttle/JWT/Roles)
+    participant Ctrl as TournamentsController
+    participant Svc as TournamentsService
+    participant Pay as PaymentGatewayPort
+    participant DB as PostgreSQL 18
+    participant Queue as BullMQ (Redis)
+    actor Gateway as Payment Gateway
+
+    Note over Player, DB: Part A — Validation Errors & Existing PENDING/REFUNDED Reuse or Refresh
+
+    Player ->> WebUI: clickRegister(tournamentId)
+    activate WebUI
+    WebUI ->> Guards: POST /api/tournaments/:id/registrations<br/>Authorization: Bearer <jwt>
+    activate Guards
+    Guards ->> Ctrl: forward(req, AuthUser{userId, role='PLAYER', playerId})
+    activate Ctrl
+    Ctrl ->> Svc: register(tournamentId, actor)
+    activate Svc
+
+    rect rgb(235, 245, 255)
+        Svc ->> DB: BEGIN + SELECT ... FROM tournament WHERE id = $1 FOR NO KEY UPDATE<br/>SELECT active_count (PAID, WAIVED, PENDING w/ hold_expires_at > NOW())<br/>AND existing_reg + latest OPEN payment_attempt
+        activate DB
+        DB -->> Svc: tournament, active_count, existing_reg, open_attempt
+        deactivate DB
+
+        alt tournament_status !== 'REGISTRATION_OPEN'
+            Svc ->> DB: ROLLBACK
+            Svc -->> Ctrl: 400 Bad Request (TOURNAMENT_NOT_OPEN)
+        else NOW() > registration_deadline
+            Svc ->> DB: ROLLBACK
+            Svc -->> Ctrl: 403 Forbidden (REGISTRATION_CLOSED)
+        else existing_reg.payment_status IN ('PAID', 'WAIVED')
+            Svc ->> DB: ROLLBACK
+            Svc -->> Ctrl: 409 Conflict (DUPLICATE_REGISTRATION)
+        else existing_reg is PENDING AND hold_expires_at > NOW() (Active Hold)
+            Svc ->> DB: COMMIT (reuse open_attempt.checkout_url, or create next if attempts < 3)
+            Svc -->> Ctrl: 200 OK {registration, checkoutUrl: open_attempt.checkout_url}
+        else active_count >= max_participants (New, Expired PENDING, or REFUNDED)
+            Svc ->> DB: ROLLBACK
+            Svc -->> Ctrl: 409 Conflict (QUOTA_EXCEEDED)
+        else (Expired PENDING OR REFUNDED) AND slot available
+            Svc ->> DB: UPDATE tournament_registration<br/>SET payment_status='PENDING', hold_generation=hold_generation+1,<br/>hold_expires_at=min(NOW()+dbHoldTtl, deadline) [COMMIT]
+            activate DB
+            DB -->> Svc: refreshed (hold_gen=2, registered_at preserved!)
+            deactivate DB
+            Note over Svc, Gateway: Create new Checkout Session OUTSIDE DB Transaction
+            Svc ->> Pay: createCheckoutSession(regId, fee, currency,<br/>expiresAt=min(NOW()+gatewayHoldTtl, deadline), key='checkout:<regId>:2:1')
+            activate Pay
+            Pay ->> Gateway: POST /v1/checkout/sessions
+            activate Gateway
+            Gateway -->> Pay: 200 OK {session_id, checkout_url}
+            deactivate Gateway
+            Pay -->> Svc: {session_id, checkout_url}
+            deactivate Pay
+            Svc ->> DB: INSERT INTO payment_attempt (hold_gen=2, attempt=1, status='OPEN')
+            Svc -->> Ctrl: 200 OK {registration, checkoutUrl, holdExpiresAt}
+        end
+    end
+
+    deactivate Svc
+    Ctrl -->> Guards: 200 / 400 / 403 / 409
+    deactivate Ctrl
+    Guards -->> WebUI: response
+    deactivate Guards
+    WebUI -->> Player: redirect(checkoutUrl) or showError(...)
+    deactivate WebUI
+
+    Note over Ctrl, Gateway: Part B — Late / Post-Close / Duplicate charge.successful Webhook Auto-Refund
+
+    Gateway -) Ctrl: POST /api/webhooks/payments (rawBody, @SkipThrottle)<br/>{event_id: 'evt_late', event: 'charge.successful', session_id: 'cs_101', charge_id: 'ch_late', amount: 500, currency: 'UAH'}
+    activate Ctrl
+    Ctrl ->> Svc: handleWebhook(rawBody, headers)
+    activate Svc
+    Svc ->> Pay: verifyAndParseWebhook(rawBody, headers)
+    Svc ->> DB: Lookup payment_attempt by session_id & verify amount/currency
+
+    rect rgb(255, 235, 235)
+        Note over Svc, DB: Full (incl. other active holds!), closed/past deadline, OR already PAID/WAIVED
+        Svc ->> DB: BEGIN + SELECT status, deadline, max_participants FROM tournament WHERE id=$1 FOR NO KEY UPDATE<br/>INSERT INTO webhook_event (provider, 'evt_late', ...) ON CONFLICT DO NOTHING RETURNING event_id<br/>SELECT COUNT(*) AS other_active FROM tournament_registration WHERE tournament_id=$1<br/>AND tournament_registration_id <> $regId AND (payment_status IN ('PAID','WAIVED') OR (payment_status='PENDING' AND hold_expires_at > NOW()))
+        activate DB
+        DB -->> Svc: other_active = 32 (>= max 32) OR closed OR reg already PAID
+        deactivate DB
+
+        Svc ->> DB: UPDATE payment_attempt SET status='REFUND_PENDING', provider_charge_id='ch_late'<br/>(If reg was PENDING: SET hold_expires_at = NOW() / if already PAID: leave reg PAID!) [COMMIT]
+        activate DB
+        DB -->> Svc: committed (Zero Overbooking & Zero Premature REFUNDED!)
+        deactivate DB
+    end
+
+    Svc -) Queue: enqueue('auto-refund-payment', {attemptId, regId: 101, chargeId: 'ch_late'})<br/>deduplication.id = "refund:ch_late" (attempts: 10, exponential backoff)
+    Note over Queue, DB: Reconciliation sweeper also catches stuck REFUND_PENDING if Redis was down
+    Svc -->> Ctrl: paymentQueuedForRefund
+    deactivate Svc
+    Ctrl -->> Gateway: 200 OK {received: true, refundQueued: true}
+    deactivate Ctrl
+
+    Queue ->> Pay: refundCharge(chargeId='ch_late', idempotencyKey='refund:ch_late')
+    activate Pay
+    Pay ->> Gateway: POST /v1/refunds
+    activate Gateway
+    Gateway -->> Pay: 200 OK {refund_id}
+    deactivate Gateway
+    deactivate Pay
+    Queue ->> DB: UPDATE payment_attempt SET status='REFUNDED'<br/>(If reg was PENDING: UPDATE tournament_registration SET payment_status='REFUNDED', hold_expires_at=NULL)
+    Queue -) Queue: enqueue('payment-confirmation', {regId: 101, status: 'REFUNDED'})
