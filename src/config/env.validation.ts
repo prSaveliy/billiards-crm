@@ -34,6 +34,20 @@ const baseEnvSchema = z.object({
   SMTP_USER: z.string().optional().default(''),
   SMTP_PASS: z.string().optional().default(''),
   SMTP_FROM: z.string().email().default('noreply@billiard-crm.local'),
+  PAYMENT_PROVIDER: z
+    .enum(['stub', 'stripe', 'liqpay', 'wayforpay'])
+    .default('stub'),
+  PAYMENT_API_KEY: z.string().optional().default(''),
+  PAYMENT_WEBHOOK_SECRET: z
+    .string()
+    .default('stub-webhook-secret-change-me-32-bytes-minimum'),
+  PAYMENT_HOLD_TTL_MINUTES: z.coerce.number().int().min(5).max(120).default(15),
+  PAYMENT_CURRENCY: z
+    .string()
+    .length(3)
+    .transform(val => val.toUpperCase())
+    .default('UAH'),
+  PAYMENT_RECONCILE_ENABLED: z.enum(['true', 'false']).optional(),
 });
 
 const envSchema = baseEnvSchema
@@ -47,10 +61,42 @@ const envSchema = baseEnvSchema
       data.TOKEN_CLEANUP_ENABLED !== undefined
         ? data.TOKEN_CLEANUP_ENABLED === 'true'
         : data.NODE_ENV !== 'test',
+    PAYMENT_RECONCILE_ENABLED:
+      data.PAYMENT_RECONCILE_ENABLED !== undefined
+        ? data.PAYMENT_RECONCILE_ENABLED === 'true'
+        : data.NODE_ENV !== 'test',
   }))
   .superRefine((data, ctx) => {
+    if (data.PAYMENT_PROVIDER !== 'stub') {
+      if (data.PAYMENT_API_KEY.length === 0) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['PAYMENT_API_KEY'],
+          message:
+            'PAYMENT_API_KEY is required when PAYMENT_PROVIDER is not stub',
+        });
+      }
+
+      if (data.PAYMENT_WEBHOOK_SECRET.length < 32) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['PAYMENT_WEBHOOK_SECRET'],
+          message:
+            'PAYMENT_WEBHOOK_SECRET must be at least 32 characters when PAYMENT_PROVIDER is not stub',
+        });
+      }
+    }
+
     if (data.NODE_ENV !== 'production') {
       return;
+    }
+
+    if (data.PAYMENT_PROVIDER === 'stub') {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['PAYMENT_PROVIDER'],
+        message: 'PAYMENT_PROVIDER cannot be stub in production',
+      });
     }
 
     if (!data.COOKIE_SECURE) {
