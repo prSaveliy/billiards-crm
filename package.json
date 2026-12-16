@@ -26,6 +26,7 @@
     "db:generate": "prisma generate",
     "db:migrate": "prisma migrate dev",
     "db:migrate:deploy": "prisma migrate deploy",
+    "db:seed": "tsc prisma/seed.ts --outDir dist --module nodenext --moduleResolution nodenext --esModuleInterop --skipLibCheck --target ES2023 && node dist/prisma/seed.js",
     "check": "pnpm format:check && pnpm lint && pnpm typecheck && pnpm build && pnpm test",
     "check:all": "pnpm db:validate && pnpm check && pnpm test:e2e"
   },
