@@ -20,6 +20,7 @@ import { PrismaModule } from './prisma/prisma.module';
 import { SponsorsModule } from './sponsors/sponsors.module';
 import { TeamsModule } from './teams/teams.module';
 import { TokenCleanupModule } from './token-cleanup/token-cleanup.module';
+import { TournamentsModule } from './tournaments/tournaments.module';
 import { UsersModule } from './users/users.module';
 
 const isTestEnv = process.env.NODE_ENV === 'test';
@@ -115,6 +116,7 @@ const isTestEnv = process.env.NODE_ENV === 'test';
     TeamsModule,
     ClubsModule,
     SponsorsModule,
+    TournamentsModule,
     HealthModule,
     TokenCleanupModule,
   ],
