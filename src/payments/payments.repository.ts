@@ -188,6 +188,15 @@ export class PaymentsRepository {
     });
   }
 
+  async findAttemptByProviderChargeId(
+    providerChargeId: string,
+  ): Promise<PaymentAttemptWithContextRow | null> {
+    return this.prisma.payment_attempt.findUnique({
+      where: { provider_charge_id: providerChargeId },
+      select: paymentAttemptWithContextSelect,
+    });
+  }
+
   async findAttemptById(
     attemptId: string,
   ): Promise<PaymentAttemptWithContextRow | null> {

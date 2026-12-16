@@ -8,6 +8,7 @@ import {
   PAYMENT_GATEWAY,
   PaymentGatewayPort,
 } from './gateway/payment-gateway.port';
+import { StripePaymentGatewayAdapter } from './gateway/stripe-payment-gateway.adapter';
 import { StubPaymentGatewayAdapter } from './gateway/stub-payment-gateway.adapter';
 import { PaymentsRepository } from './payments.repository';
 import { PaymentsService } from './payments.service';
@@ -41,19 +42,29 @@ const isTestEnv = process.env.NODE_ENV === 'test';
     PaymentsRepository,
     PaymentQueueService,
     StubPaymentGatewayAdapter,
+    StripePaymentGatewayAdapter,
     {
       provide: PAYMENT_GATEWAY,
-      inject: [paymentConfig.KEY, StubPaymentGatewayAdapter],
+      inject: [
+        paymentConfig.KEY,
+        StubPaymentGatewayAdapter,
+        StripePaymentGatewayAdapter,
+      ],
       useFactory: (
         cfg: ConfigType<typeof paymentConfig>,
         stub: StubPaymentGatewayAdapter,
+        stripe: StripePaymentGatewayAdapter,
       ): PaymentGatewayPort => {
-        if (cfg.provider === 'stub') {
-          return stub;
+        switch (cfg.provider) {
+          case 'stub':
+            return stub;
+          case 'stripe':
+            return stripe;
+          default:
+            throw new Error(
+              `Payment provider "${cfg.provider}" adapter is not yet registered`,
+            );
         }
-        throw new Error(
-          `Payment provider "${cfg.provider}" adapter is not yet registered`,
-        );
       },
     },
     PaymentsService,

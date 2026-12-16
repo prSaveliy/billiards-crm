@@ -1,7 +1,7 @@
 export const PAYMENT_GATEWAY = Symbol('PAYMENT_GATEWAY');
 
 export type NormalizedWebhookEventType =
-  'charge.successful' | 'charge.failed' | 'charge.refunded';
+  'charge.successful' | 'charge.failed' | 'charge.refunded' | 'ignored';
 
 export type GatewaySessionStatus = 'OPEN' | 'SUCCEEDED' | 'FAILED' | 'EXPIRED';
 

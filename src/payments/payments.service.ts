@@ -311,10 +311,19 @@ export class PaymentsService {
   ): Promise<WebhookAckResponseDto> {
     const event = this.gateway.verifyAndParseWebhook(rawBody, headers);
 
-    const attempt =
-      await this.paymentsRepository.findAttemptByProviderSessionId(
-        event.providerSessionId,
-      );
+    if (event.eventType === 'ignored') {
+      return { received: true, processed: false };
+    }
+
+    const attempt = event.providerSessionId
+      ? await this.paymentsRepository.findAttemptByProviderSessionId(
+          event.providerSessionId,
+        )
+      : event.providerChargeId
+        ? await this.paymentsRepository.findAttemptByProviderChargeId(
+            event.providerChargeId,
+          )
+        : null;
     if (!attempt) {
       throw new NotFoundException('Payment attempt not found for session');
     }
