@@ -8,6 +8,7 @@ Feature-level API contracts, transaction flows, and locking rules are organized 
 |---|---|---|
 | [auth-and-mailer.md](architecture/auth-and-mailer.md) | Registration, email verification, timing-safe login, stateful `HttpOnly` refresh cookie, password reset/change, throttling, Mailpit/Nodemailer, RBAC & ownership matrix | Locked |
 | [users-players-teams.md](architecture/users-players-teams.md) | Shared pagination DTO, user profile/role/soft-delete, player directory & ratings, team creation & roster management | Locked |
+| [clubs-and-sponsors.md](architecture/clubs-and-sponsors.md) | Club directory, billiard table inventory & statuses, sponsor directory & contact management | Locked |
 
 Database schema & ERD documentation live in [docs/schema.md](schema.md), [docs/erd.mmd](erd.mmd), and [docs/erd.png](erd.png).
 
