@@ -65,12 +65,12 @@ export class AnalyticsRepository {
       SELECT
         RANK() OVER (
           ORDER BY
-            p.elo_rating DESC,
+            COALESCE(p.rating, 0) DESC,
             COUNT(*) FILTER (WHERE mp.is_winner = true) DESC
         )::int AS rank,
         p.player_id,
         CONCAT(u.first_name, ' ', u.last_name) AS player_name,
-        p.elo_rating::int AS elo_rating,
+        COALESCE(p.rating, 0)::int AS elo_rating,
         p.sports_title,
         COUNT(mp.match_participant_id)::int AS matches_played,
         COUNT(*) FILTER (WHERE mp.is_winner = true)::int AS wins,
@@ -82,7 +82,7 @@ export class AnalyticsRepository {
         ROUND(COALESCE(AVG(mp.frames_won), 0), 2)::float8 AS avg_frames_won
       FROM player p
       INNER JOIN users u
-        ON u.user_id = p.user_id
+        ON u.user_id = p.person_id
       INNER JOIN match_participant mp
         ON mp.player_id = p.player_id
       INNER JOIN match m
@@ -92,7 +92,7 @@ export class AnalyticsRepository {
         p.player_id,
         u.first_name,
         u.last_name,
-        p.elo_rating,
+        p.rating,
         p.sports_title
       HAVING COUNT(mp.match_participant_id) >= ${minMatches}
       ORDER BY rank ASC, player_name ASC
@@ -185,7 +185,7 @@ export class AnalyticsRepository {
           t.discipline,
           p.player_id,
           CONCAT(u.first_name, ' ', u.last_name) AS player_name,
-          p.elo_rating::int AS elo_rating,
+          COALESCE(p.rating, 0)::int AS elo_rating,
           COUNT(mp.match_participant_id)::int AS matches_played,
           COUNT(*) FILTER (WHERE mp.is_winner = true)::int AS wins,
           ROUND(
@@ -201,14 +201,14 @@ export class AnalyticsRepository {
         INNER JOIN player p
           ON p.player_id = mp.player_id
         INNER JOIN users u
-          ON u.user_id = p.user_id
+          ON u.user_id = p.person_id
         WHERE m.match_status = 'COMPLETED'
         GROUP BY
           t.discipline,
           p.player_id,
           u.first_name,
           u.last_name,
-          p.elo_rating
+          p.rating
         HAVING COUNT(mp.match_participant_id) >= ${minMatches}
       ),
       ranked AS (
