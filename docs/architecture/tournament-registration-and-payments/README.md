@@ -1,6 +1,6 @@
 # Architecture — Production Tournament Registration & Payment System
 
-> **Status:** Implemented (`PaymentsModule` + `StubPaymentGatewayAdapter` + BullMQ queues active; real provider adapters drop into `PAYMENT_GATEWAY` without touching domain services).  
+> **Status:** Implemented (`PaymentsModule` + `StubPaymentGatewayAdapter` + `StripePaymentGatewayAdapter` + BullMQ queues active).  
 > **Diagrams in this directory:**
 > - **Sequence Diagrams:**
 >   1. [01-happy-path.mmd](sequence/01-happy-path.mmd) ([render](sequence/01-happy-path.png)) — Registration, short-Tx slot hold, out-of-Tx gateway checkout, durable webhook confirmation, and post-commit BullMQ dispatch
@@ -214,3 +214,26 @@ WHERE tournament_id = $1::uuid
 - **No `200 OK` before DB commit:** Webhook handlers commit PostgreSQL state (`webhook_event` + `tournament_registration` + `payment_attempt`) *before* acknowledging `200 OK`.
 - **Audit preservation:** `payment_attempt` uses `ON DELETE RESTRICT`; registrations with payment attempts are never hard-deleted.
 - **Durable refund recovery:** `REFUND_PENDING` is committed inside the webhook transaction, and the reconciliation sweeper re-enqueues any stuck `REFUND_PENDING` row so a transient Redis outage can never drop a refund.
+
+
+---
+
+## 7. Local Stripe Test Mode Setup
+
+To run the payment flow end-to-end against **Stripe Test Mode**:
+
+1. Copy your **Secret key** (`sk_test_...`) from **Stripe Dashboard → Developers → API keys** (in Test mode / Sandbox).
+2. Forward webhooks to your local API with the [Stripe CLI](https://docs.stripe.com/stripe-cli):
+   ```bash
+   stripe login
+   stripe listen --forward-to http://localhost:3000/api/webhooks/payments
+   ```
+3. Set these variables in your local `.env`:
+   ```env
+   PAYMENT_PROVIDER=stripe
+   PAYMENT_API_KEY=sk_test_...
+   PAYMENT_WEBHOOK_SECRET=whsec_...   # printed by `stripe listen`
+   PAYMENT_HOLD_TTL_MINUTES=30
+   PAYMENT_CURRENCY=UAH
+   ```
+4. Register for a paid tournament (`POST /api/tournaments/:id/registrations`), open the returned `checkoutUrl`, and pay with Stripe test card `4242 4242 4242 4242` (or `4000 0000 0000 0002` to test decline).
