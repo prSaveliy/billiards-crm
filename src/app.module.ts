@@ -17,6 +17,7 @@ import { HealthModule } from './health/health.module';
 import { MailerModule } from './mailer/mailer.module';
 import { PlayersModule } from './players/players.module';
 import { PrismaModule } from './prisma/prisma.module';
+import { SponsorsModule } from './sponsors/sponsors.module';
 import { TeamsModule } from './teams/teams.module';
 import { TokenCleanupModule } from './token-cleanup/token-cleanup.module';
 import { UsersModule } from './users/users.module';
@@ -113,6 +114,7 @@ const isTestEnv = process.env.NODE_ENV === 'test';
     PlayersModule,
     TeamsModule,
     ClubsModule,
+    SponsorsModule,
     HealthModule,
     TokenCleanupModule,
   ],
