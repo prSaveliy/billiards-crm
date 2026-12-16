@@ -1,6 +1,6 @@
 # Architecture — Production Tournament Registration & Payment System
 
-> **Status:** Production-grade target specification (to be implemented after pure domain entities in [tournaments-and-matches-domain.md](../tournaments-and-matches-domain.md)).  
+> **Status:** Implemented (`PaymentsModule` + `StubPaymentGatewayAdapter` + BullMQ queues active; real provider adapters drop into `PAYMENT_GATEWAY` without touching domain services).  
 > **Diagrams in this directory:**
 > - **Sequence Diagrams:**
 >   1. [01-happy-path.mmd](sequence/01-happy-path.mmd) ([render](sequence/01-happy-path.png)) — Registration, short-Tx slot hold, out-of-Tx gateway checkout, durable webhook confirmation, and post-commit BullMQ dispatch

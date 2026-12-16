@@ -152,11 +152,43 @@ erDiagram
         uuid team_id FK
         smallint seed_number
         payment_status payment_status
+        timestamptz hold_expires_at
+        smallint hold_generation
         smallint final_placement
         decimal prize_won
         timestamptz registered_at
         timestamptz updated_at
     }
+
+    payment_attempt {
+        uuid attempt_id PK "UUIDv7"
+        uuid registration_id FK
+        smallint hold_generation
+        smallint attempt_number
+        varchar provider
+        varchar provider_session_id UK
+        varchar provider_charge_id UK
+        text checkout_url
+        decimal amount
+        char currency
+        payment_attempt_status status
+        varchar failure_reason
+        timestamptz expires_at
+        timestamptz created_at
+        timestamptz updated_at
+    }
+
+    webhook_event {
+        uuid event_id PK "UUIDv7"
+        varchar provider
+        varchar provider_event_id
+        varchar event_type
+        uuid registration_id FK
+        timestamptz received_at
+    }
+
+    tournament_registration ||--o{ payment_attempt : "tracks"
+    tournament_registration |o--o{ webhook_event : "receives"
 
     match {
         uuid match_id PK "UUIDv7"

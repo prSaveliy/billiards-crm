@@ -10,7 +10,7 @@ Feature-level API contracts, transaction flows, and locking rules are organized 
 | [users-players-teams.md](architecture/users-players-teams.md) | Shared pagination DTO, user profile/role/soft-delete, player directory & ratings, team creation & roster management | Locked |
 | [clubs-and-sponsors.md](architecture/clubs-and-sponsors.md) | Club directory, billiard table inventory & statuses, sponsor directory & contact management | Locked |
 | [tournaments-and-matches-domain.md](architecture/tournaments-and-matches-domain.md) | Pure domain spec for `tournament`, `tournament_sponsor`, `tournament_registration`, `match`, `match_participant` (payment-ready, no gateway/webhooks yet) | Locked |
-| [tournament-registration-and-payments/](architecture/tournament-registration-and-payments/README.md) | Production-grade payment system spec + 3 fixed sequence diagrams + re-rendered BPMN 2.0 model (`payment_attempt`, `webhook_event`, out-of-TX checkout, DB-commit-before-200-OK, late-webhook auto-refund) | Deferred |
+| [tournament-registration-and-payments/](architecture/tournament-registration-and-payments/README.md) | Production-grade payment system spec + 3 fixed sequence diagrams + re-rendered BPMN 2.0 model (`payment_attempt`, `webhook_event`, out-of-TX checkout, DB-commit-before-200-OK, late-webhook auto-refund) | Locked (Implemented) |
 
 Database schema & ERD documentation live in [docs/schema.md](schema.md), [docs/erd.mmd](erd.mmd), and [docs/erd.png](erd.png).
 
@@ -79,6 +79,7 @@ Database schema & ERD documentation live in [docs/schema.md](schema.md), [docs/e
 │   ├── teams/
 │   ├── clubs/
 │   ├── sponsors/
+│   ├── payments/                    # PaymentGatewayPort, StubAdapter, WebhooksController, BullMQ queues
 │   ├── tournaments/
 │   ├── matches/
 │   └── analytics/

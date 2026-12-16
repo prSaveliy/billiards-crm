@@ -1,6 +1,6 @@
 # Database Schema Documentation — Billiard CRM Backend
 
-This document describes the normalized PostgreSQL 18 relational schema for the **Billiard Tournament & Club CRM** backend, including the Entity-Relationship Diagram (ERD), all 15 tables, 12 enums, constraints, indexes, and architectural design decisions.
+This document describes the normalized PostgreSQL 18 relational schema for the **Billiard Tournament & Club CRM** backend, including the Entity-Relationship Diagram (ERD), all 17 tables, 13 enums, constraints, indexes, and architectural design decisions.
 
 ---
 
@@ -13,7 +13,7 @@ This document describes the normalized PostgreSQL 18 relational schema for the *
 
 ---
 
-## 2. Custom PostgreSQL Enums (12)
+## 2. Custom PostgreSQL Enums (13)
 
 | Enum | Values |
 |---|---|
@@ -28,11 +28,12 @@ This document describes the normalized PostgreSQL 18 relational schema for the *
 | `match_stage` | `QUALIFICATION`, `GROUP_STAGE`, `ROUND_OF_64`, `ROUND_OF_32`, `ROUND_OF_16`, `QUARTERFINAL`, `SEMIFINAL`, `FINAL`, `THIRD_PLACE` |
 | `match_status` | `SCHEDULED`, `IN_PROGRESS`, `COMPLETED`, `WALKOVER`, `CANCELLED` |
 | `payment_status` | `PENDING`, `PAID`, `WAIVED`, `REFUNDED` |
+| `payment_attempt_status` | `OPEN`, `SUCCEEDED`, `FAILED`, `EXPIRED`, `REFUND_PENDING`, `REFUNDED`, `REFUND_FAILED` |
 | `participant_side` | `SIDE_1`, `SIDE_2`, `SIDE_3`, `SIDE_4` |
 
 ---
 
-## 3. Table Reference (15 Tables)
+## 3. Table Reference (17 Tables)
 
 ### Table: `users`
 **Purpose:** Stores registered accounts, credentials, roles, email verification state, and soft-delete status.
@@ -262,14 +263,59 @@ This document describes the normalized PostgreSQL 18 relational schema for the *
 | `team_id` | `UUID` | `NULL`, `FK → team(team_id) ON DELETE RESTRICT` | Team entrant (XOR with `player_id`) |
 | `seed_number` | `SMALLINT` | `NULL`, `CHECK (seed_number IS NULL OR seed_number > 0)` | Bracket seed |
 | `payment_status` | `payment_status` | `NOT NULL`, `DEFAULT 'PENDING'` | Entry fee payment state |
+| `hold_expires_at` | `TIMESTAMPTZ(6)` | `NULL` | Fixed slot-hold expiration while `PENDING`; cleared (`NULL`) when `PAID`/`WAIVED`/`REFUNDED` |
+| `hold_generation` | `SMALLINT` | `NOT NULL`, `DEFAULT 1`, `CHECK (hold_generation >= 1)` | Monotonic counter incremented on re-registration after hold expiry or refund |
 | `final_placement` | `SMALLINT` | `NULL`, `CHECK (final_placement IS NULL OR final_placement > 0)` | Final finishing rank |
 | `prize_won` | `DECIMAL(10,2)` | `NOT NULL`, `DEFAULT 0.00`, `CHECK (prize_won >= 0)` | Prize payout (`prize_won = 0 OR final_placement IS NOT NULL`) |
 | `registered_at` | `TIMESTAMPTZ(6)` | `NOT NULL`, `DEFAULT CURRENT_TIMESTAMP` | Registration timestamp |
 | `updated_at` | `TIMESTAMPTZ(6)` | `NOT NULL` | Last update timestamp |
 
-- **Table CHECK:** `chk_registration_participant`: `num_nonnulls(player_id, team_id) = 1`; `chk_registration_prize_requires_placement`: `prize_won = 0 OR final_placement IS NOT NULL`.
-- **Indexes:** Unique `(tournament_id, player_id)`, `(tournament_id, team_id)`, `(tournament_id, seed_number)`; B-tree indexes on `player_id` and `team_id` (a standalone index on `tournament_id` is omitted because it is already the leading column of the composite unique indexes).
-- **Relationships:** N:1 with `tournament`; optional N:1 (XOR) with `player` or `team`.
+- **Table CHECK:** `chk_registration_participant`: `num_nonnulls(player_id, team_id) = 1`; `chk_registration_prize_requires_placement`: `prize_won = 0 OR final_placement IS NOT NULL`; `chk_registration_hold_generation_positive`: `hold_generation >= 1`.
+- **Indexes:** Unique `(tournament_id, player_id)`, `(tournament_id, team_id)`, `(tournament_id, seed_number)`; B-tree indexes on `player_id`, `team_id`, and `(tournament_id, payment_status, hold_expires_at)` (`idx_tournament_registration_active_hold`).
+- **Relationships:** N:1 with `tournament`; optional N:1 (XOR) with `player` or `team`; 1:N with `payment_attempt` and `webhook_event`.
+
+---
+
+### Table: `payment_attempt`
+**Purpose:** Tracks each hosted checkout session created for a tournament registration, scoping bounded retries (`1..3`) per `hold_generation` and preserving the payment/refund audit trail.
+
+| Column | Type | Constraints | Description |
+|---|---|---|---|
+| `attempt_id` | `UUID` | `PRIMARY KEY`, `DEFAULT uuidv7()` | Attempt identifier |
+| `registration_id` | `UUID` | `NOT NULL`, `FK → tournament_registration ON DELETE RESTRICT` | Parent registration (audit-preserving `RESTRICT`) |
+| `hold_generation` | `SMALLINT` | `NOT NULL`, `CHECK (hold_generation >= 1)` | Hold window generation at creation time |
+| `attempt_number` | `SMALLINT` | `NOT NULL`, `CHECK (attempt_number BETWEEN 1 AND 3)` | Monotonic retry index (`1..3`) within `hold_generation` |
+| `provider` | `VARCHAR(32)` | `NOT NULL` | Gateway provider identifier (`stub`, `stripe`, `liqpay`, `wayforpay`) |
+| `provider_session_id` | `VARCHAR(128)` | `UNIQUE`, `NOT NULL` | Gateway checkout session ID |
+| `provider_charge_id` | `VARCHAR(128)` | `UNIQUE`, `NULL` | Gateway charge/payment intent ID (required for refunds) |
+| `checkout_url` | `TEXT` | `NOT NULL` | Hosted checkout URL |
+| `amount` | `DECIMAL(10,2)` | `NOT NULL`, `CHECK (amount > 0)` | Entry fee snapshot at checkout creation |
+| `currency` | `CHAR(3)` | `NOT NULL`, `DEFAULT 'UAH'` | ISO-4217 currency code |
+| `status` | `payment_attempt_status` | `NOT NULL`, `DEFAULT 'OPEN'` | Lifecycle state (`OPEN`, `SUCCEEDED`, `FAILED`, `EXPIRED`, `REFUND_PENDING`, `REFUNDED`, `REFUND_FAILED`) |
+| `failure_reason` | `VARCHAR(255)` | `NULL` | Gateway decline or refund failure detail |
+| `expires_at` | `TIMESTAMPTZ(6)` | `NOT NULL` | Gateway checkout expiration timestamp |
+| `created_at` | `TIMESTAMPTZ(6)` | `NOT NULL`, `DEFAULT CURRENT_TIMESTAMP` | Creation timestamp |
+| `updated_at` | `TIMESTAMPTZ(6)` | `NOT NULL` | Last update timestamp |
+
+- **Indexes:** `uq_payment_attempt_reg_gen_num` on `(registration_id, hold_generation, attempt_number)`; `uq_payment_attempt_provider_session_id`; `uq_payment_attempt_provider_charge_id`; `idx_payment_attempt_registration_id`; partial index `idx_payment_attempt_reconcile ON payment_attempt(status, updated_at) WHERE status IN ('OPEN', 'REFUND_PENDING')`.
+- **Relationships:** N:1 with `tournament_registration`.
+
+---
+
+### Table: `webhook_event`
+**Purpose:** Idempotency ledger providing strict event-level deduplication for at-least-once payment gateway webhooks.
+
+| Column | Type | Constraints | Description |
+|---|---|---|---|
+| `event_id` | `UUID` | `PRIMARY KEY`, `DEFAULT uuidv7()` | Internal event record ID |
+| `provider` | `VARCHAR(32)` | `NOT NULL` | Gateway provider identifier |
+| `provider_event_id` | `VARCHAR(128)` | `NOT NULL` | Provider's unique event ID |
+| `event_type` | `VARCHAR(64)` | `NOT NULL` | Normalized event type (`charge.successful`, `charge.failed`, `charge.refunded`) |
+| `registration_id` | `UUID` | `NULL`, `FK → tournament_registration ON DELETE SET NULL` | Related registration |
+| `received_at` | `TIMESTAMPTZ(6)` | `NOT NULL`, `DEFAULT CURRENT_TIMESTAMP` | First receipt timestamp |
+
+- **Indexes:** `uq_webhook_event_provider_event` on `(provider, provider_event_id)`; `idx_webhook_event_registration_id`.
+- **Relationships:** Optional N:1 with `tournament_registration`.
 
 ---
 
