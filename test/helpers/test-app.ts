@@ -12,6 +12,7 @@ export interface SentEmail {
   token?: string;
   tournamentName?: string;
   status?: string;
+  registrationId?: string;
 }
 
 export class InMemoryMailerSpy {
@@ -34,8 +35,14 @@ export class InMemoryMailerSpy {
   enqueueTournamentRegistrationEmail(
     to: string,
     tournamentName: string,
+    registrationId?: string,
   ): Promise<void> {
-    this.sent.push({ type: 'registration', to, tournamentName });
+    this.sent.push({
+      type: 'registration',
+      to,
+      tournamentName,
+      registrationId,
+    });
     return Promise.resolve();
   }
 
@@ -43,8 +50,15 @@ export class InMemoryMailerSpy {
     to: string,
     tournamentName: string,
     status: string,
+    registrationId?: string,
   ): Promise<void> {
-    this.sent.push({ type: 'payment', to, tournamentName, status });
+    this.sent.push({
+      type: 'payment',
+      to,
+      tournamentName,
+      status,
+      registrationId,
+    });
     return Promise.resolve();
   }
 }

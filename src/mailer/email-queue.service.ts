@@ -1,7 +1,9 @@
 import { InjectQueue } from '@nestjs/bullmq';
 import { Injectable, Logger, Optional } from '@nestjs/common';
-import type { Queue } from 'bullmq';
+import type { JobsOptions, Queue } from 'bullmq';
 import { EMAIL_QUEUE, EmailJobData, EmailJobName } from './email-job.types';
+
+export const EMAIL_DEDUP_TTL_MS = 24 * 60 * 60 * 1000;
 
 @Injectable()
 export class EmailQueueService {
@@ -24,19 +26,47 @@ export class EmailQueueService {
   async enqueueTournamentRegistrationEmail(
     to: string,
     tournamentName: string,
+    registrationId?: string,
   ): Promise<void> {
-    await this.enqueue('tournament-registration', { to, tournamentName });
+    await this.enqueue(
+      'tournament-registration',
+      { to, tournamentName },
+      registrationId
+        ? {
+            deduplication: {
+              id: `tournament-registration:${registrationId}`,
+              ttl: EMAIL_DEDUP_TTL_MS,
+            },
+          }
+        : undefined,
+    );
   }
 
   async enqueuePaymentConfirmationEmail(
     to: string,
     tournamentName: string,
     status: string,
+    registrationId?: string,
   ): Promise<void> {
-    await this.enqueue('payment-confirmation', { to, tournamentName, status });
+    await this.enqueue(
+      'payment-confirmation',
+      { to, tournamentName, status },
+      registrationId
+        ? {
+            deduplication: {
+              id: `payment-confirmation:${registrationId}:${status}`,
+              ttl: EMAIL_DEDUP_TTL_MS,
+            },
+          }
+        : undefined,
+    );
   }
 
-  private async enqueue(name: EmailJobName, data: EmailJobData): Promise<void> {
+  private async enqueue(
+    name: EmailJobName,
+    data: EmailJobData,
+    opts?: JobsOptions,
+  ): Promise<void> {
     if (!this.emailQueue) {
       this.logger.warn({
         msg: 'Email queue is disabled; skipping enqueue',
@@ -46,7 +76,11 @@ export class EmailQueueService {
     }
 
     try {
-      await this.emailQueue.add(name, data);
+      if (opts) {
+        await this.emailQueue.add(name, data, opts);
+      } else {
+        await this.emailQueue.add(name, data);
+      }
     } catch (error) {
       this.logger.error(
         {
