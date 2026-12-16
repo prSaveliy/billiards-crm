@@ -7,12 +7,18 @@ import { EmailQueueService } from '../../src/mailer/email-queue.service';
 import { PrismaService } from '../../src/prisma/prisma.service';
 
 export interface SentEmail {
-  type: 'verification' | 'password-reset' | 'registration' | 'payment';
+  type:
+    | 'verification'
+    | 'password-reset'
+    | 'registration'
+    | 'payment'
+    | 'session-expired';
   to: string;
   token?: string;
   tournamentName?: string;
   status?: string;
   registrationId?: string;
+  holdGeneration?: number;
 }
 
 export class InMemoryMailerSpy {
@@ -58,6 +64,22 @@ export class InMemoryMailerSpy {
       tournamentName,
       status,
       registrationId,
+    });
+    return Promise.resolve();
+  }
+
+  enqueueSessionExpiredEmail(
+    to: string,
+    tournamentName: string,
+    registrationId?: string,
+    holdGeneration?: number,
+  ): Promise<void> {
+    this.sent.push({
+      type: 'session-expired',
+      to,
+      tournamentName,
+      registrationId,
+      holdGeneration,
     });
     return Promise.resolve();
   }

@@ -62,6 +62,26 @@ export class EmailQueueService {
     );
   }
 
+  async enqueueSessionExpiredEmail(
+    to: string,
+    tournamentName: string,
+    registrationId?: string,
+    holdGeneration?: number,
+  ): Promise<void> {
+    await this.enqueue(
+      'session-expired',
+      { to, tournamentName },
+      registrationId
+        ? {
+            deduplication: {
+              id: `session-expired:${registrationId}:${holdGeneration ?? 1}`,
+              ttl: EMAIL_DEDUP_TTL_MS,
+            },
+          }
+        : undefined,
+    );
+  }
+
   private async enqueue(
     name: EmailJobName,
     data: EmailJobData,

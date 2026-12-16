@@ -4,7 +4,8 @@ export type EmailJobName =
   | 'verify-email'
   | 'reset-password'
   | 'tournament-registration'
-  | 'payment-confirmation';
+  | 'payment-confirmation'
+  | 'session-expired';
 
 export interface VerifyEmailJobData {
   to: string;
@@ -27,8 +28,14 @@ export interface PaymentConfirmationJobData {
   status: string;
 }
 
+export interface SessionExpiredJobData {
+  to: string;
+  tournamentName: string;
+}
+
 export type EmailJobData =
   | VerifyEmailJobData
   | ResetPasswordJobData
   | TournamentRegistrationJobData
-  | PaymentConfirmationJobData;
+  | PaymentConfirmationJobData
+  | SessionExpiredJobData;

@@ -7,6 +7,7 @@ import {
   EmailJobName,
   PaymentConfirmationJobData,
   ResetPasswordJobData,
+  SessionExpiredJobData,
   TournamentRegistrationJobData,
   VerifyEmailJobData,
 } from './email-job.types';
@@ -46,6 +47,14 @@ export class EmailProcessor extends WorkerHost {
           data.to,
           data.tournamentName,
           data.status,
+        );
+        return;
+      }
+      case 'session-expired': {
+        const data = job.data as SessionExpiredJobData;
+        await this.mailerService.sendSessionExpiredEmail(
+          data.to,
+          data.tournamentName,
         );
         return;
       }

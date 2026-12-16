@@ -41,6 +41,12 @@ describe('EmailQueueService', () => {
       'PAID',
       'reg-1',
     );
+    await service.enqueueSessionExpiredEmail(
+      'p@club.local',
+      'Kyiv Open',
+      'reg-1',
+      2,
+    );
 
     expect(addMock).toHaveBeenNthCalledWith(
       1,
@@ -60,6 +66,17 @@ describe('EmailQueueService', () => {
       {
         deduplication: {
           id: 'payment-confirmation:reg-1:PAID',
+          ttl: EMAIL_DEDUP_TTL_MS,
+        },
+      },
+    );
+    expect(addMock).toHaveBeenNthCalledWith(
+      3,
+      'session-expired',
+      { to: 'p@club.local', tournamentName: 'Kyiv Open' },
+      {
+        deduplication: {
+          id: 'session-expired:reg-1:2',
           ttl: EMAIL_DEDUP_TTL_MS,
         },
       },

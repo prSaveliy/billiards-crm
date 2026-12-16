@@ -84,10 +84,30 @@ export class MailerService implements OnModuleDestroy {
     tournamentName: string,
     status: string,
   ): Promise<void> {
+    if (status === 'REFUNDED') {
+      await this.sendMail(
+        to,
+        `Payment refunded: ${tournamentName}`,
+        `Your entry payment for "${tournamentName}" has been refunded. If you still wish to participate and spots are available, you may register again.`,
+      );
+      return;
+    }
+
     await this.sendMail(
       to,
       `Payment confirmed: ${tournamentName}`,
       `Your entry payment for "${tournamentName}" is now marked as ${status}. See you at the tables!`,
+    );
+  }
+
+  async sendSessionExpiredEmail(
+    to: string,
+    tournamentName: string,
+  ): Promise<void> {
+    await this.sendMail(
+      to,
+      `Registration hold expired: ${tournamentName}`,
+      `Your payment hold for "${tournamentName}" has expired and the seat has been released. If spots are still open, you can start a new registration.`,
     );
   }
 
