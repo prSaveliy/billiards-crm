@@ -1,0 +1,22 @@
+model payment_attempt {
+  attempt_id          String                 @id @default(dbgenerated("uuidv7()")) @db.Uuid
+  registration_id     String                 @db.Uuid
+  hold_generation     Int                    @db.SmallInt
+  attempt_number      Int                    @db.SmallInt
+  provider            String                 @db.VarChar(32)
+  provider_session_id String                 @unique(map: "uq_payment_attempt_provider_session_id") @db.VarChar(128)
+  provider_charge_id  String?                @unique(map: "uq_payment_attempt_provider_charge_id") @db.VarChar(128)
+  checkout_url        String                 @db.Text
+  amount              Decimal                @db.Decimal(10, 2)
+  currency            String                 @default("UAH") @db.Char(3)
+  status              payment_attempt_status @default(OPEN)
+  failure_reason      String?                @db.VarChar(255)
+  expires_at          DateTime               @db.Timestamptz(6)
+  created_at          DateTime               @default(now()) @db.Timestamptz(6)
+  updated_at          DateTime               @default(now()) @updatedAt @db.Timestamptz(6)
+
+  tournament_registration tournament_registration @relation(fields: [registration_id], references: [tournament_registration_id], onDelete: Restrict, onUpdate: NoAction)
+
+  @@unique([registration_id, hold_generation, attempt_number], map: "uq_payment_attempt_reg_gen_num")
+  @@index([registration_id], map: "idx_payment_attempt_registration_id")
+}

@@ -1,0 +1,9 @@
+enum payment_attempt_status {
+  OPEN
+  SUCCEEDED
+  FAILED
+  EXPIRED
+  REFUND_PENDING
+  REFUNDED
+  REFUND_FAILED
+}

@@ -1,0 +1,13 @@
+model webhook_event {
+  event_id          String   @id @default(dbgenerated("uuidv7()")) @db.Uuid
+  provider          String   @db.VarChar(32)
+  provider_event_id String   @db.VarChar(128)
+  event_type        String   @db.VarChar(64)
+  registration_id   String?  @db.Uuid
+  received_at       DateTime @default(now()) @db.Timestamptz(6)
+
+  tournament_registration tournament_registration? @relation(fields: [registration_id], references: [tournament_registration_id], onDelete: SetNull, onUpdate: NoAction)
+
+  @@unique([provider, provider_event_id], map: "uq_webhook_event_provider_event")
+  @@index([registration_id], map: "idx_webhook_event_registration_id")
+}
