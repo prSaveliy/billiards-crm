@@ -14,6 +14,7 @@ import { appConfig, configLoaders, redisConfig } from './config';
 import { validateEnv } from './config/env.validation';
 import { HealthModule } from './health/health.module';
 import { MailerModule } from './mailer/mailer.module';
+import { PlayersModule } from './players/players.module';
 import { PrismaModule } from './prisma/prisma.module';
 import { TokenCleanupModule } from './token-cleanup/token-cleanup.module';
 import { UsersModule } from './users/users.module';
@@ -107,6 +108,7 @@ const isTestEnv = process.env.NODE_ENV === 'test';
     MailerModule,
     AuthModule,
     UsersModule,
+    PlayersModule,
     HealthModule,
     TokenCleanupModule,
   ],
