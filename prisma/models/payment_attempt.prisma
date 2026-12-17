@@ -19,4 +19,5 @@ model payment_attempt {
 
   @@unique([registration_id, hold_generation, attempt_number], map: "uq_payment_attempt_reg_gen_num")
   @@index([registration_id], map: "idx_payment_attempt_registration_id")
+  @@index([status, updated_at], map: "idx_payment_attempt_reconcile", where: raw("(status = ANY (ARRAY['OPEN'::payment_attempt_status, 'REFUND_PENDING'::payment_attempt_status]))"))
 }
