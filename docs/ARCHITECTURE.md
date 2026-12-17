@@ -13,7 +13,7 @@ Feature-level API contracts, transaction flows, and locking rules are organized 
 | [tournament-registration-and-payments/](architecture/tournament-registration-and-payments/README.md) | Production-grade payment system spec + 3 fixed sequence diagrams + re-rendered BPMN 2.0 model (`payment_attempt`, `webhook_event`, out-of-TX checkout, DB-commit-before-200-OK, late-webhook auto-refund) | Locked (Implemented) |
 | [analytics.md](architecture/analytics.md) | 4 read-only complex analytical SQL endpoints (`leaderboard`, `clubs/financials`, `disciplines/top-players`, `trends/monthly`) with CTEs, window functions, `HAVING`, and multi-table `JOIN`s | Locked |
 
-Database schema & ERD documentation live in [docs/schema.md](schema.md), [docs/erd.mmd](erd.mmd), and [docs/erd.png](erd.png).
+Database schema, ERD, and database ADRs live in [docs/schema.md](schema.md), [docs/erd.mmd](erd.mmd), [docs/erd.png](erd.png), and [docs/database-adrs.md](database-adrs.md).
 
 ---
 

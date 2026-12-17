@@ -136,5 +136,6 @@ curl "http://localhost:3000/api/analytics/trends/monthly?months=12"
 
 - **Architecture & Feature Specs:** [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
 - **Database Schema & ERD:** [docs/schema.md](docs/schema.md) · [docs/erd.png](docs/erd.png)
+- **Database ADRs (Locking, Transactions, Schema):** [docs/database-adrs.md](docs/database-adrs.md)
 - **Analytical SQL Queries:** [docs/queries.md](docs/queries.md)
 - **Payment System & Stripe Test Mode:** [docs/architecture/tournament-registration-and-payments/README.md](docs/architecture/tournament-registration-and-payments/README.md)
