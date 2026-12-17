@@ -17,11 +17,26 @@ Under `READ COMMITTED`, two concurrent transactions reading the same snapshot bo
 ### Decision
 Use **`SELECT ... FOR NO KEY UPDATE`** on the parent resource row (`tournament` or `billiard_table`) inside a short transaction, always acquiring the `tournament` lock **first** (deterministic lock ordering).
 
-### Alternatives Considered & Their Cons
+### PostgreSQL Row-Level Lock Modes & Conflict Matrix
+Following PostgreSQL's 4 row-level lock modes (see also [Tantor: *"Why `SELECT FOR UPDATE` is considered harmful in PostgreSQL"*](https://habr.com/ru/companies/tantor/articles/940066/)):
+
+| Requested \ Held | `FOR KEY SHARE` | `FOR SHARE` | `FOR NO KEY UPDATE` | `FOR UPDATE` |
+|---|---|---|---|---|
+| **`FOR KEY SHARE`** *(implicit on child FK `INSERT`/`UPDATE`)* | Compatible | Compatible | **Compatible** | **CONFLICT** |
+| **`FOR SHARE`** | Compatible | Compatible | CONFLICT | CONFLICT |
+| **`FOR NO KEY UPDATE`** *(our choice)* | **Compatible** | CONFLICT | **CONFLICT** | CONFLICT |
+| **`FOR UPDATE`** | **CONFLICT** | CONFLICT | CONFLICT | CONFLICT |
+
+#### Why Each Row-Level Lock Mode Fits or Fails Here
+- **`FOR NO KEY UPDATE` (Chosen):** Conflicts with other `FOR NO KEY UPDATE`, `FOR UPDATE`, and `FOR SHARE` locks — so concurrent registrations, table assignments, and webhooks on the same row are strictly serialized — while remaining **compatible with `FOR KEY SHARE`**. Since we are neither deleting the locked `tournament` / `billiard_table` row nor mutating its `PRIMARY KEY` / `UNIQUE` columns, child-table FK checks (`match`, `tournament_sponsor`) proceed without stalling.
+- **`FOR UPDATE` (Rejected — too strong):** Acquires PostgreSQL's strictest row lock (often copied blindly from Oracle/MySQL habits). Because it **conflicts with `FOR KEY SHARE`**, locking a `tournament` row `FOR UPDATE` blocks every concurrent `INSERT` into child tables (`match`, `tournament_sponsor`) that references that tournament, increasing lock queues and causing subtle **deadlocks** under load when parent and child rows are touched concurrently.
+- **`FOR SHARE` (Rejected — too weak):** Multiple transactions can hold `FOR SHARE` on the same `tournament` row simultaneously. Two concurrent `POST /registrations` calls would both acquire `FOR SHARE`, both count `15/16`, and both insert — causing overbooking (`17/16`) or lock-upgrade deadlocks when both try to update the same row.
+- **`FOR KEY SHARE` (Rejected — too weak):** Only blocks `DELETE` and key-column updates (`FOR UPDATE`). It does not serialize concurrent registrations, table reservations, or non-key status updates.
+
+### Other Alternatives Considered & Their Cons
 
 | Alternative | How It Works | Why Rejected (Cons) |
 |---|---|---|
-| **`SELECT ... FOR UPDATE`** | Acquires the strongest row-level lock (`RowExclusive` / `FOR UPDATE` tuple lock). | **Blocks `FOR KEY SHARE` locks!** In PostgreSQL, inserting a row into *any* child table with a foreign key to `tournament` (e.g., `match`, `tournament_sponsor`) automatically acquires `FOR KEY SHARE` on the referenced `tournament` row. `FOR UPDATE` conflicts with `FOR KEY SHARE`, unnecessarily stalling unrelated child inserts even though we are neither deleting the tournament nor mutating its primary/unique keys. `FOR NO KEY UPDATE` serializes against other `FOR NO KEY UPDATE` and `UPDATE` locks while **allowing** `FOR KEY SHARE` FK checks concurrently. |
 | **`SERIALIZABLE` isolation** | Detects read/write anomalies via SSI (`SIREAD` locks) and aborts one transaction with SQLSTATE `40001`. | Requires application-wide retry loops for `40001` serialization failures, incurs higher lock-tracking overhead, and can trigger false-positive aborts on unrelated rows sharing the same heap page. |
 | **`FOR UPDATE SKIP LOCKED`** | Skips already-locked rows instead of waiting. | Designed for multi-worker job queues ("give me any free task"), **not** for specific-row capacity checks or booking a specific table ID (skipping a locked tournament row would falsely look like "tournament not found"). |
 | **PostgreSQL Advisory Locks (`pg_advisory_xact_lock`)** | Application-managed integer lock outside table rows. | Invisible to standard row-lock conflicts (won't automatically serialize against a Director's `UPDATE tournament SET tournament_status = 'ONGOING'`), requires hashing UUIDs to 64-bit ints (collision risk), and adds cognitive overhead compared to locking the real row. |
